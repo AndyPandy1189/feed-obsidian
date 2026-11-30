@@ -123,7 +123,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 							alt=""
 							className="feed-favicon"
 							onError={(e) => {
-								(e.currentTarget as HTMLImageElement).style.display = 'none';
+								e.currentTarget.classList.add('feed-is-hidden');
 							}}
 						/>
 					) : (

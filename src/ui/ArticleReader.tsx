@@ -393,7 +393,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 									alt=""
 									className="feed-favicon"
 									onError={(e) => {
-										(e.currentTarget as HTMLImageElement).style.display = 'none';
+										e.currentTarget.classList.add('feed-is-hidden');
 									}}
 								/>
 							)}

@@ -256,7 +256,7 @@ export const App: React.FC<{ plugin: FeedPlugin }> = ({ plugin }) => {
 							className="feed-card-image"
 							loading="lazy"
 							onError={(e) => {
-								(e.currentTarget as HTMLImageElement).style.display = 'none';
+								e.currentTarget.classList.add('feed-is-hidden');
 							}}
 						/>
 					) : (
@@ -267,7 +267,7 @@ export const App: React.FC<{ plugin: FeedPlugin }> = ({ plugin }) => {
 									alt=""
 									className="feed-placeholder-favicon"
 									onError={(e) => {
-										(e.currentTarget as HTMLImageElement).style.display = 'none';
+										e.currentTarget.classList.add('feed-is-hidden');
 									}}
 								/>
 							) : (
@@ -312,7 +312,7 @@ export const App: React.FC<{ plugin: FeedPlugin }> = ({ plugin }) => {
 								alt=""
 								className="feed-favicon-sm"
 								onError={(e) => {
-									(e.currentTarget as HTMLImageElement).style.display = 'none';
+									e.currentTarget.classList.add('feed-is-hidden');
 								}}
 							/>
 						)}
@@ -416,7 +416,7 @@ export const App: React.FC<{ plugin: FeedPlugin }> = ({ plugin }) => {
 								alt=""
 								className="feed-favicon-sm"
 								onError={(e) => {
-									(e.currentTarget as HTMLImageElement).style.display = 'none';
+									e.currentTarget.classList.add('feed-is-hidden');
 								}}
 							/>
 						)}
@@ -441,7 +441,7 @@ export const App: React.FC<{ plugin: FeedPlugin }> = ({ plugin }) => {
 						className="feed-list-thumb"
 						loading="lazy"
 						onError={(e) => {
-							(e.currentTarget as HTMLImageElement).style.display = 'none';
+							e.currentTarget.classList.add('feed-is-hidden');
 						}}
 					/>
 				)}

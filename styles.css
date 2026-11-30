@@ -1,5 +1,9 @@
 /* Material 3 inspired styles for Feed — matching Shelf's design language */
 
+.feed-is-hidden {
+	display: none !important;
+}
+
 .feed-view-container {
 	background-color: var(--background-primary);
 	padding: 0 !important;
