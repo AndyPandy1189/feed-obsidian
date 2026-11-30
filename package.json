@@ -1,0 +1,34 @@
+{
+  "name": "feed",
+  "version": "0.1.0",
+  "description": "Read RSS, Atom, and JSON feeds in a Material 3 interface with cross-device Obsidian Sync support.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "typecheck": "tsc -noEmit -skipLibCheck",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "keywords": [
+    "obsidian",
+    "rss",
+    "feed",
+    "reader",
+    "sync"
+  ],
+  "author": "AndyPandy",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/react": "^18.2.0",
+    "@types/react-dom": "^18.2.0",
+    "esbuild": "^0.24.0",
+    "obsidian": "latest",
+    "tslib": "^2.6.0",
+    "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  }
+}
