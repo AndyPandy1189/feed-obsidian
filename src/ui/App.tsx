@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Notice, TFile } from 'obsidian';
 import type FeedPlugin from '../main';
 import { openFileRight } from '../main';
+import { estimateReadingTimeMinutes, formatReadingTime } from '../services/htmlUtils';
 import { saveArticleToVault } from '../services/noteExporter';
 import { getActiveFeeds, getActiveFolders } from '../store/merge';
 import {
@@ -29,7 +30,7 @@ const SMART_TAB_LABELS: Record<SmartFilter, string> = {
 export const App: React.FC<{ plugin: FeedPlugin }> = ({ plugin }) => {
 	const data = useFeedStore(plugin);
 
-	const [activeTab, setActiveTab] = React.useState<SmartFilter>('all');
+	const [activeTab, setActiveTab] = React.useState<SmartFilter>('unread');
 	const [scope, setScope] = React.useState<ScopeSelection>({ kind: 'all' });
 	const [searchQuery, setSearchQuery] = React.useState('');
 	const [sortMode, setSortMode] = React.useState<SortMode>('newest');
@@ -50,6 +51,17 @@ export const App: React.FC<{ plugin: FeedPlugin }> = ({ plugin }) => {
 	const feeds = React.useMemo(() => getActiveFeeds(data), [data]);
 
 	const activeFeedIds = React.useMemo(() => new Set(feeds.map((f) => f.id)), [feeds]);
+
+	const readingTimeById = React.useMemo(() => {
+		const map: Record<string, string> = {};
+		for (const article of Object.values(data.articles)) {
+			const mins = estimateReadingTimeMinutes(article.contentHtml, article.summary);
+			if (mins > 0) {
+				map[article.id] = formatReadingTime(mins);
+			}
+		}
+		return map;
+	}, [data.articles]);
 
 	const hasSavedNoteFile = React.useCallback(
 		(notePath?: string): boolean => {
@@ -321,6 +333,12 @@ export const App: React.FC<{ plugin: FeedPlugin }> = ({ plugin }) => {
 						<span className="feed-card-time">
 							{formatRelativeTime(article.publishedAt || article.fetchedAt)}
 						</span>
+						{readingTimeById[article.id] && (
+							<>
+								<span className="feed-dot-sep">·</span>
+								<span className="feed-card-time">{readingTimeById[article.id]}</span>
+							</>
+						)}
 					</div>
 
 					<div className="feed-card-title">{article.title}</div>
@@ -423,6 +441,12 @@ export const App: React.FC<{ plugin: FeedPlugin }> = ({ plugin }) => {
 						<span className="feed-card-source">{feed?.title || 'RSS Feed'}</span>
 						<span className="feed-dot-sep">·</span>
 						<span>{formatRelativeTime(article.publishedAt || article.fetchedAt)}</span>
+						{readingTimeById[article.id] && (
+							<>
+								<span className="feed-dot-sep">·</span>
+								<span>{readingTimeById[article.id]}</span>
+							</>
+						)}
 						{article.author && (
 							<>
 								<span className="feed-dot-sep hide-on-mobile">·</span>

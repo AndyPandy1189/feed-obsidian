@@ -362,9 +362,10 @@ test('Hybrid storage migrates legacy v1 data.json into local cache and keeps dat
 	assert.ok(store.getData().articles[starredId]);
 	assert.equal(store.getData().feeds[feedId]?.lastFetchedAt, now - 5000);
 
-	// Synced data.json is now slim v2: no inline articles, only starred pinnedArticle, no lastFetchedAt
+	// Synced data.json is now slim v3: no inline articles, only starred pinnedArticle, no lastFetchedAt
 	const savedSynced = disk as SyncedFeedData;
-	assert.equal(savedSynced.schemaVersion, 2);
+	assert.equal(savedSynced.schemaVersion, 3);
+	assert.equal(savedSynced.settings.markReadOnOpen, false);
 	assert.equal(savedSynced.articles, undefined);
 	assert.equal(savedSynced.pinnedArticles[regularId], undefined);
 	assert.ok(savedSynced.pinnedArticles[starredId]);
@@ -433,5 +434,39 @@ test('Hybrid ingest keeps regular articles in local cache and promotes starred a
 	await store.toggleArticleStarred(artId);
 	assert.equal(disk.pinnedArticles[artId], undefined);
 	assert.ok(store.getData().articles[artId]);
+});
+
+test('Schema v2 to v3 migration switches markReadOnOpen to false while preserving explicit v3 opt-in', async () => {
+	let v2Disk: unknown = {
+		schemaVersion: 2,
+		settings: { ...createDefaultSyncedData().settings, markReadOnOpen: true },
+		folders: {},
+		feeds: {},
+		pinnedArticles: {},
+		articleStates: {},
+	};
+
+	const store = new FeedStore({
+		loadData: async () => structuredClone(v2Disk),
+		saveData: async (next) => {
+			v2Disk = structuredClone(next);
+		},
+	});
+
+	await store.load();
+	assert.equal(store.getSettings().markReadOnOpen, false);
+
+	// User can still explicitly opt back in on schema v3
+	await store.updateSettings({ markReadOnOpen: true });
+	assert.equal(store.getSettings().markReadOnOpen, true);
+
+	const storeReloaded = new FeedStore({
+		loadData: async () => structuredClone(v2Disk),
+		saveData: async (next) => {
+			v2Disk = structuredClone(next);
+		},
+	});
+	await storeReloaded.load();
+	assert.equal(storeReloaded.getSettings().markReadOnOpen, true);
 });
 

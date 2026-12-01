@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Notice, TFile } from 'obsidian';
 import type FeedPlugin from '../main';
 import { openFileRight } from '../main';
+import { estimateReadingTimeMinutes, formatReadingTime } from '../services/htmlUtils';
 import { saveArticleToVault } from '../services/noteExporter';
 import { renderHtmlToReact } from '../services/renderHtmlToReact';
 import { ArticleUserState, FeedArticle, FeedSubscription } from '../types';
@@ -214,6 +215,11 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 		[article.contentHtml, article.link]
 	);
 
+	const readingTimeLabel = React.useMemo(
+		() => formatReadingTime(estimateReadingTimeMinutes(article.contentHtml, article.summary)),
+		[article.contentHtml, article.summary]
+	);
+
 	const contentHasHeroImage =
 		article.imageUrl &&
 		article.contentHtml &&
@@ -420,6 +426,10 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 							{article.author && <span>By {article.author}</span>}
 							{article.author && publishedFormatted && <span className="feed-dot-sep">·</span>}
 							{publishedFormatted && <span>{publishedFormatted}</span>}
+							{readingTimeLabel && (article.author || publishedFormatted) && (
+								<span className="feed-dot-sep">·</span>
+							)}
+							{readingTimeLabel && <span>{readingTimeLabel}</span>}
 						</div>
 
 						{article.categories && article.categories.length > 0 && (
@@ -446,10 +456,18 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 							</div>
 						)}
 
-						{article.link && (
-							<div className="feed-reader-footer">
+						<div className="feed-reader-footer">
+							<button
+								type="button"
+								className={state.read ? 'feed-btn-secondary' : 'feed-btn-primary'}
+								onClick={() => void plugin.store.setArticleRead(article.id, !state.read)}
+							>
+								{state.read ? '✓ Marked as Read (Undo)' : '✓ Mark as Read'}
+							</button>
+
+							{article.link && (
 								<a
-									className="feed-btn-primary"
+									className="feed-btn-secondary"
 									href={article.link}
 									target="_blank"
 									rel="noopener noreferrer"
@@ -471,8 +489,8 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 										<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
 									</svg>
 								</a>
-							</div>
-						)}
+							)}
+						</div>
 					</article>
 				</div>
 			</div>

@@ -96,10 +96,16 @@ export function normalizeSyncedData(raw: unknown): NormalizedLoadResult {
 	}
 
 	const obj = raw as Partial<SyncedFeedData>;
+	const loadedSchemaVersion = typeof obj.schemaVersion === 'number' ? obj.schemaVersion : 1;
 	const settings: FeedSettings = {
 		...DEFAULT_FEED_SETTINGS,
 		...(obj.settings && typeof obj.settings === 'object' ? obj.settings : {}),
 	};
+
+	// Migration to schema v3 (v0.1.2): default markReadOnOpen to manual user action
+	if (loadedSchemaVersion < 3 && settings.markReadOnOpen) {
+		settings.markReadOnOpen = false;
+	}
 
 	const rawFeeds = obj.feeds && typeof obj.feeds === 'object' ? obj.feeds : {};
 	const feeds: Record<string, FeedSubscription> = {};
@@ -128,7 +134,7 @@ export function normalizeSyncedData(raw: unknown): NormalizedLoadResult {
 	const wasLegacyV1 =
 		hasLegacyArticles ||
 		Object.keys(legacyFeedMeta).length > 0 ||
-		(typeof obj.schemaVersion === 'number' && obj.schemaVersion < CURRENT_SCHEMA_VERSION);
+		loadedSchemaVersion < CURRENT_SCHEMA_VERSION;
 
 	// Preserve any starred/saved articles from legacy v1 data into pinnedArticles
 	if (hasLegacyArticles) {

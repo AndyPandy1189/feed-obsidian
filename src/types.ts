@@ -126,7 +126,7 @@ export interface OpmlFeedEntry {
 	folderName: string | null;
 }
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export const DEFAULT_SAVED_ARTICLE_TEMPLATE = `---
 title: "{{title}}"
@@ -151,7 +151,7 @@ export const DEFAULT_FEED_SETTINGS: FeedSettings = {
 	refreshOnStartup: true,
 	maxArticlesPerFeed: 50,
 	maxContentLength: 80000,
-	markReadOnOpen: true,
+	markReadOnOpen: false,
 	defaultViewMode: 'cards',
 	savedArticlesFolder: 'Feed/Saved',
 	openSavedNote: true,

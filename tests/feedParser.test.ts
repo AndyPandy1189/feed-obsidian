@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { discoverFeedLinksFromHtml, parseFeedDocument } from '../src/services/feedParser.ts';
 import { generateOpml, parseOpml } from '../src/services/opml.ts';
-import { htmlToMarkdown } from '../src/services/htmlUtils.ts';
+import {
+	estimateReadingTimeMinutes,
+	formatReadingTime,
+	htmlToMarkdown,
+} from '../src/services/htmlUtils.ts';
 import { FeedFolder, FeedSubscription } from '../src/types.ts';
 
 test('parseFeedDocument parses RSS 2.0 with CDATA, undeclared media namespace, and sanitizes scripts', () => {
@@ -136,4 +140,18 @@ test('htmlToMarkdown converts headings, links, bold, lists, and code', () => {
 	assert.ok(md.includes('[link](https://example.com/)'));
 	assert.ok(md.includes('- One'));
 	assert.ok(md.includes('- Two'));
+});
+
+test('estimateReadingTimeMinutes calculates reading time at 240 WPM', () => {
+	const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+
+	assert.equal(estimateReadingTimeMinutes('', ''), 0);
+	assert.equal(formatReadingTime(0), '');
+	assert.equal(estimateReadingTimeMinutes(`<p>${words(120)}</p>`), 1);
+	assert.equal(estimateReadingTimeMinutes(`<p>${words(240)}</p>`), 1);
+	assert.equal(estimateReadingTimeMinutes(`<p>${words(241)}</p>`), 2);
+	assert.equal(estimateReadingTimeMinutes(`<p>${words(720)}</p>`), 3);
+	assert.equal(formatReadingTime(estimateReadingTimeMinutes(`<p>${words(720)}</p>`)), '3 min read');
+	// Falls back to summary when contentHtml is empty
+	assert.equal(estimateReadingTimeMinutes('', words(480)), 2);
 });

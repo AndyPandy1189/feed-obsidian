@@ -104,6 +104,33 @@ export function createSummary(htmlOrText: string, maxLength = 240): string {
 	return `${cut.trim()}…`;
 }
 
+export const DEFAULT_READING_WPM = 240;
+
+export function countWords(htmlOrText: string): number {
+	const plain = stripHtmlToText(htmlOrText);
+	if (!plain) return 0;
+	return plain.split(/\s+/).filter(Boolean).length;
+}
+
+/**
+ * Estimates reading time in whole minutes using 240 words per minute.
+ * Returns 0 when no readable text is present.
+ */
+export function estimateReadingTimeMinutes(
+	contentHtml?: string,
+	summary?: string,
+	wpm = DEFAULT_READING_WPM
+): number {
+	const words = countWords(contentHtml || summary || '');
+	if (words === 0) return 0;
+	return Math.max(1, Math.ceil(words / wpm));
+}
+
+export function formatReadingTime(minutes: number): string {
+	if (minutes <= 0) return '';
+	return `${minutes} min read`;
+}
+
 export function isLikelyTrackingPixel(url: string, width?: string | null, height?: string | null): boolean {
 	if (width === '1' || height === '1' || width === '0' || height === '0') return true;
 	const lower = url.toLowerCase();
