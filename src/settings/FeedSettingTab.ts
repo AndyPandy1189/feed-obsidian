@@ -45,6 +45,10 @@ export class FeedSettingTab extends PluginSettingTab {
 			text: `Synced data.json: ${formatBytes(syncedSize)}  ·  Local cache (this device): ${localStats.count} article${localStats.count === 1 ? '' : 's'} (${formatBytes(localStats.bytes)})`,
 			cls: 'feed-settings-meta',
 		});
+		const audioMetaSpan = syncCallout.createEl('span', {
+			text: '',
+			cls: 'feed-settings-meta',
+		});
 
 		new Setting(containerEl).setName('Fetching & reading').setHeading();
 
@@ -115,33 +119,60 @@ export class FeedSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl).setName('Text-to-speech').setHeading();
 
-		new Setting(containerEl)
-			.setName('Gemini API key')
-			.setDesc(
-				'Optional Google AI Studio API key to enable natural Gemini voices in the reader on Android, iOS, and desktop. Choose your voice directly in the audio player.'
-			)
-			.addText((text) => {
-				text.inputEl.type = 'password';
-				text
-					.setPlaceholder('Enter your Gemini API key')
-					.setValue(settings.geminiApiKey || '')
-					.onChange(async (value) => {
-						await this.plugin.store.updateSettings({ geminiApiKey: value.trim() });
-					});
-			});
+		const enableAiVoices = settings.enableAiVoices ?? true;
 
 		new Setting(containerEl)
-			.setName('Gemini TTS model')
-			.setDesc('Model used when a Gemini voice is selected in the article reader.')
-			.addDropdown((dropdown) => {
-				dropdown
-					.addOption('gemini-2.5-flash-preview-tts', 'Gemini 2.5 Flash TTS (faster, lower cost)')
-					.addOption('gemini-2.5-pro-preview-tts', 'Gemini 2.5 Pro TTS (higher expressiveness)')
-					.setValue(settings.geminiTtsModel || 'gemini-2.5-flash-preview-tts')
-					.onChange(async (value) => {
-						await this.plugin.store.updateSettings({ geminiTtsModel: value });
-					});
+			.setName('Enable AI voices (Gemini)')
+			.setDesc(
+				'Use Google Gemini AI voices in the article reader. Turn off to stick to built-in system voices without removing your saved API key.'
+			)
+			.addToggle((toggle) => {
+				toggle.setValue(enableAiVoices).onChange(async (value) => {
+					await this.plugin.store.updateSettings({ enableAiVoices: value });
+					this.display();
+				});
 			});
+
+		if (enableAiVoices) {
+			new Setting(containerEl)
+				.setName('Gemini API key')
+				.setDesc(
+					'Optional Google AI Studio API key to enable natural Gemini voices in the reader on Android, iOS, and desktop. Choose your voice directly in the audio player.'
+				)
+				.addText((text) => {
+					text.inputEl.type = 'password';
+					text
+						.setPlaceholder('Enter your Gemini API key')
+						.setValue(settings.geminiApiKey || '')
+						.onChange(async (value) => {
+							await this.plugin.store.updateSettings({ geminiApiKey: value.trim() });
+						});
+				});
+
+			new Setting(containerEl)
+				.setName('Gemini TTS model')
+				.setDesc('Model used when a Gemini voice is selected in the article reader.')
+				.addDropdown((dropdown) => {
+					dropdown
+						.addOption('gemini-2.5-flash-preview-tts', 'Gemini 2.5 Flash TTS (faster, lower cost)')
+						.addOption('gemini-2.5-pro-preview-tts', 'Gemini 2.5 Pro TTS (higher expressiveness)')
+						.setValue(settings.geminiTtsModel || 'gemini-2.5-flash-preview-tts')
+						.onChange(async (value) => {
+							await this.plugin.store.updateSettings({ geminiTtsModel: value });
+						});
+				});
+
+			new Setting(containerEl)
+				.setName('Brisk pace (lower cost)')
+				.setDesc(
+					'Ask Gemini voices to speak briskly with tighter pauses, reducing generated audio length and API cost by ~20–30% while remaining natural at 1×–2× playback speed.'
+				)
+				.addToggle((toggle) => {
+					toggle.setValue(settings.geminiBriskPace ?? true).onChange(async (value) => {
+						await this.plugin.store.updateSettings({ geminiBriskPace: value });
+					});
+				});
+		}
 
 		new Setting(containerEl).setName('Saving articles to vault').setHeading();
 
@@ -244,6 +275,33 @@ export class FeedSettingTab extends PluginSettingTab {
 						this.display();
 					});
 			});
+
+		const audioCacheSetting = new Setting(containerEl)
+			.setName('Clear local audio cache')
+			.setDesc(
+				'Remove locally cached Gemini TTS audio sections on this device. Cached audio lets you replay articles without additional API cost and is never synced.'
+			)
+			.addButton((btn) => {
+				btn
+					.setButtonText('Clear audio cache')
+					.setWarning()
+					.onClick(async () => {
+						const removed = await this.plugin.store.clearTtsAudioCache();
+						new Notice(
+							`Cleared ${removed} cached audio section${removed === 1 ? '' : 's'} from local storage.`
+						);
+						this.display();
+					});
+			});
+
+		void this.plugin.store.getTtsAudioCacheStats().then((audioStats) => {
+			if (!containerEl.isConnected) return;
+			const summary = `${audioStats.count} section${audioStats.count === 1 ? '' : 's'} (${formatBytes(audioStats.bytes)})`;
+			audioMetaSpan.setText(`  ·  Audio cache: ${summary}`);
+			audioCacheSetting.setDesc(
+				`Remove locally cached Gemini TTS audio sections on this device (currently ${summary}). Cached audio lets you replay articles at zero API cost and is never synced.`
+			);
+		});
 
 		new Setting(containerEl)
 			.setName('Clear local article cache')

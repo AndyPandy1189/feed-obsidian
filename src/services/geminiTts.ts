@@ -1,4 +1,5 @@
 import { requestUrl } from 'obsidian';
+import { analyzePcmSpeechEnvelope, SpeechEnvelopeAnalysis } from './audioAligner';
 import {
 	decodeBase64ToBytes,
 	DEFAULT_GEMINI_TTS_MODEL,
@@ -18,6 +19,7 @@ export type { GeminiVoiceDef } from './geminiVoices';
 export interface SynthesizedAudio {
 	bytes: Uint8Array;
 	mimeType: string;
+	envelope?: SpeechEnvelopeAnalysis;
 }
 
 const MAX_RATE_LIMIT_RETRIES = 3;
@@ -49,6 +51,7 @@ export async function synthesizeGeminiSpeech(params: {
 	model: string;
 	voiceName: string;
 	text: string;
+	briskPace?: boolean;
 	onStatus?: (message: string) => void;
 	isCancelled?: () => boolean;
 }): Promise<SynthesizedAudio> {
@@ -60,11 +63,13 @@ export async function synthesizeGeminiSpeech(params: {
 	const model = (params.model || DEFAULT_GEMINI_TTS_MODEL).trim();
 	const voiceName = (params.voiceName || DEFAULT_GEMINI_VOICE).trim();
 	const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+	const spokenPrompt = params.briskPace ? `Say briskly: ${params.text}` : params.text;
 
 	const payload = JSON.stringify({
 		contents: [
 			{
-				parts: [{ text: params.text }],
+				role: 'user',
+				parts: [{ text: spokenPrompt }],
 			},
 		],
 		generationConfig: {
@@ -147,9 +152,11 @@ export async function synthesizeGeminiSpeech(params: {
 		}
 
 		const sampleRate = parseSampleRateFromMime(inlineData.mimeType);
+		const envelope = analyzePcmSpeechEnvelope(rawBytes, sampleRate);
 		return {
 			bytes: wrapPcmAsWav(rawBytes, sampleRate, 1, 16),
 			mimeType: 'audio/wav',
+			envelope,
 		};
 	}
 

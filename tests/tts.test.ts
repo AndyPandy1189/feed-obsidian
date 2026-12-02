@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	alignBatchToPcmAudio,
+	analyzePcmSpeechEnvelope,
+	estimateWordTimingWeights,
+	resolveHighlightAtTime,
+} from '../src/services/audioAligner.ts';
+import {
 	decodeBase64ToBytes,
 	GEMINI_TTS_VOICES,
 	parseSampleRateFromMime,
@@ -18,6 +24,7 @@ import {
 	splitBlockTextIntoChunks,
 	VoiceOption,
 } from '../src/services/tts.ts';
+import { MemoryArticleCache } from '../src/store/ArticleCache.ts';
 
 test('buildSpeechChunks splits HTML paragraphs and long sentences into clean <=220 char chunks', () => {
 	const longSentence =
@@ -150,4 +157,124 @@ test('buildGeminiBatch groups multiple paragraphs up to maxChars and maps progre
 	const nextBatch = buildGeminiBatch(chunks, smallBatch.endChunkIndex + 1, 80);
 	assert.ok(nextBatch);
 	assert.equal(nextBatch.startChunkIndex, smallBatch.endChunkIndex + 1);
+});
+
+test('alignBatchToPcmAudio trims leading/trailing silence and anchors paragraph pauses to real PCM timing', () => {
+	const sampleRate = 24000;
+	const totalSec = 6.2;
+	const totalSamples = Math.round(totalSec * sampleRate);
+	const pcm = new Uint8Array(totalSamples * 2);
+	const view = new DataView(pcm.buffer);
+
+	// Fill voiced intervals with a clean 440Hz tone; leave silence everywhere else:
+	// 0.0-0.6s: leading silence
+	// 0.6-3.0s: Paragraph 0 (spoken slowly)
+	// 3.0-3.6s: 600ms paragraph pause
+	// 3.6-5.4s: Paragraph 1 (spoken faster)
+	// 5.4-6.2s: trailing silence
+	const fillTone = (startSec: number, endSec: number) => {
+		const s0 = Math.round(startSec * sampleRate);
+		const s1 = Math.round(endSec * sampleRate);
+		for (let i = s0; i < s1; i++) {
+			const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 14000);
+			view.setInt16(i * 2, sample, true);
+		}
+	};
+	fillTone(0.6, 3.0);
+	fillTone(3.6, 5.4);
+
+	const env = analyzePcmSpeechEnvelope(pcm, sampleRate);
+	assert.ok(env.speechStartSec >= 0.54 && env.speechStartSec <= 0.64);
+	assert.ok(env.speechEndSec >= 5.36 && env.speechEndSec <= 5.48);
+	assert.equal(env.gaps.length, 1);
+	assert.ok(Math.abs(env.gaps[0].startSec - 3.0) <= 0.04);
+	assert.ok(Math.abs(env.gaps[0].endSec - 3.6) <= 0.04);
+
+	const chunks = buildSpeechChunksFromBlocks([
+		{ blockIndex: 0, text: 'First paragraph spoken slowly.' },
+		{ blockIndex: 1, text: 'Second paragraph spoken much faster now.' },
+	]);
+	const batch = buildGeminiBatch(chunks, 0, 950);
+	assert.ok(batch);
+
+	const timed = alignBatchToPcmAudio(batch, pcm, sampleRate);
+	assert.equal(timed.segments.length, 2);
+	assert.ok(Math.abs(timed.segments[0].endSec - 3.0) <= 0.06);
+	assert.ok(Math.abs(timed.segments[1].startSec - 3.6) <= 0.06);
+
+	// At 2.8s we are still on block 0; at 3.65s we have cleanly entered block 1's first word
+	const at28 = resolveHighlightAtTime(timed, 2.8);
+	const at365 = resolveHighlightAtTime(timed, 3.65);
+	assert.equal(at28?.highlight.blockIndex, 0);
+	assert.equal(at365?.highlight.blockIndex, 1);
+	assert.equal(at365?.highlight.wordStartInBlock, 0);
+	assert.equal(at365?.highlight.wordEndInBlock, 6); // "Second"
+
+	// Acronym and numbers get higher spoken weight than short articles
+	assert.ok(estimateWordTimingWeights('2026').speakWeight > estimateWordTimingWeights('a').speakWeight);
+	assert.ok(estimateWordTimingWeights('RSS').speakWeight > estimateWordTimingWeights('in').speakWeight);
+});
+
+test('MemoryArticleCache stores TTS audio sections, refreshes LRU on read, and prunes by byte/entry limits', async () => {
+	// Cap at 100 bytes and 3 entries
+	const cache = new MemoryArticleCache(100, 3);
+	const mkBytes = (len: number, fill: number) => new Uint8Array(len).fill(fill).buffer;
+
+	await cache.putTtsAudio({
+		cacheKey: 'k1',
+		articleId: 'a1',
+		bytes: mkBytes(40, 1),
+		mimeType: 'audio/wav',
+	});
+	await cache.putTtsAudio({
+		cacheKey: 'k2',
+		articleId: 'a1',
+		bytes: mkBytes(40, 2),
+		mimeType: 'audio/wav',
+	});
+
+	let stats = await cache.getTtsAudioStats();
+	assert.deepEqual(stats, { count: 2, bytes: 80 });
+
+	// Reading k1 refreshes its recency so k2 becomes the oldest
+	const hit1 = await cache.getTtsAudio('k1');
+	assert.ok(hit1);
+	assert.equal(hit1.bytes.byteLength, 40);
+	assert.equal(new Uint8Array(hit1.bytes)[0], 1);
+
+	// Adding k3 (40 bytes -> 120 > 100 byte cap) should evict k2, keeping k1 and k3
+	await cache.putTtsAudio({
+		cacheKey: 'k3',
+		articleId: 'a2',
+		bytes: mkBytes(40, 3),
+		mimeType: 'audio/wav',
+	});
+
+	assert.equal(await cache.getTtsAudio('k2'), null);
+	assert.ok(await cache.getTtsAudio('k1'));
+	assert.ok(await cache.getTtsAudio('k3'));
+	stats = await cache.getTtsAudioStats();
+	assert.deepEqual(stats, { count: 2, bytes: 80 });
+
+	// Adding two tiny entries (10 bytes each) pushes count to 4 > maxAudioEntries (3) -> evicts oldest
+	await cache.putTtsAudio({
+		cacheKey: 'k4',
+		articleId: 'a3',
+		bytes: mkBytes(10, 4),
+		mimeType: 'audio/wav',
+	});
+	await cache.putTtsAudio({
+		cacheKey: 'k5',
+		articleId: 'a3',
+		bytes: mkBytes(10, 5),
+		mimeType: 'audio/wav',
+	});
+	stats = await cache.getTtsAudioStats();
+	assert.equal(stats.count, 3);
+	assert.equal(await cache.getTtsAudio('k1'), null);
+
+	// Clearing wipes everything and returns previous count
+	const cleared = await cache.clearTtsAudio();
+	assert.equal(cleared, 3);
+	assert.deepEqual(await cache.getTtsAudioStats(), { count: 0, bytes: 0 });
 });

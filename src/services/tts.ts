@@ -52,7 +52,7 @@ export interface GeminiBatch {
 }
 
 const MAX_CHUNK_CHARS = 220;
-export const DEFAULT_GEMINI_BATCH_MAX_CHARS = 1400;
+export const DEFAULT_GEMINI_BATCH_MAX_CHARS = 950;
 
 const NATURAL_VOICE_KEYWORDS = [
 	'natural',

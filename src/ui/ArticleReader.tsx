@@ -13,9 +13,9 @@ import {
 import {
 	buildSpeechChunksFromBlocks,
 	findChunkIndexForBlock,
-	isSpeechSynthesisSupported,
 	TtsHighlightState,
 } from '../services/tts';
+import type { CachedTtsAudioRecord } from '../store/ArticleCache';
 import { ArticleUserState, FeedArticle, FeedSubscription } from '../types';
 import { TtsJumpRequest, TtsPlayer } from './TtsPlayer';
 import { formatRelativeTime } from './useFeedStore';
@@ -96,6 +96,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 
 	React.useEffect(() => {
 		setCopiedLink(false);
+		setTtsJumpRequest(null);
 	}, [article.id]);
 
 	React.useEffect(() => {
@@ -205,8 +206,21 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 	};
 
 	const settings = plugin.store.getSettings();
+	const enableAiVoices = settings.enableAiVoices ?? true;
 	const geminiApiKey = settings.geminiApiKey || '';
 	const geminiTtsModel = settings.geminiTtsModel || 'gemini-2.5-flash-preview-tts';
+	const geminiBriskPace = settings.geminiBriskPace ?? true;
+
+	const getCachedTtsAudio = React.useCallback(
+		(cacheKey: string) => plugin.store.getCachedTtsAudio(cacheKey),
+		[plugin]
+	);
+
+	const putCachedTtsAudio = React.useCallback(
+		(record: Omit<CachedTtsAudioRecord, 'byteLength' | 'lastAccessedAt'>) =>
+			plugin.store.putCachedTtsAudio(record),
+		[plugin]
+	);
 
 	const handleOpenFeedSettings = React.useCallback(() => {
 		const appWithSetting = plugin.app as unknown as {
@@ -406,18 +420,11 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 							type="button"
 							className={`feed-icon-button ${showTtsPlayer || isTtsPlaying ? 'is-speaking' : ''}`}
 							onClick={() => {
-								if (!showTtsPlayer && isSpeechSynthesisSupported() && !geminiApiKey.trim()) {
-									// Prime WebKit speechSynthesis synchronously inside the tap gesture for iOS compatibility
-									try {
-										window.speechSynthesis.cancel();
-									} catch {
-										// Ignore WebView quirks
-									}
-								}
 								setShowTtsPlayer((v) => {
 									if (v) {
 										setTtsHighlight(null);
 										setIsTtsPlaying(false);
+										setTtsJumpRequest(null);
 									}
 									return !v;
 								});
@@ -510,10 +517,14 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 					<TtsPlayer
 						articleId={article.id}
 						chunks={speechChunks}
+						enableAiVoices={enableAiVoices}
 						geminiApiKey={geminiApiKey}
 						geminiModel={geminiTtsModel}
+						geminiBriskPace={geminiBriskPace}
+						getCachedAudio={getCachedTtsAudio}
+						putCachedAudio={putCachedTtsAudio}
 						jumpRequest={ttsJumpRequest}
-						autoStart={true}
+						autoStart={false}
 						onPlayingChange={setIsTtsPlaying}
 						onHighlightChange={setTtsHighlight}
 						onOpenSettings={handleOpenFeedSettings}
@@ -521,6 +532,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 							setShowTtsPlayer(false);
 							setIsTtsPlaying(false);
 							setTtsHighlight(null);
+							setTtsJumpRequest(null);
 						}}
 					/>
 				)}

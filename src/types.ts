@@ -12,8 +12,10 @@ export interface FeedSettings {
 	savedArticlesFolder: string;
 	openSavedNote: boolean;
 	savedArticleTemplate: string;
+	enableAiVoices: boolean;
 	geminiApiKey: string;
 	geminiTtsModel: string;
+	geminiBriskPace: boolean;
 	updatedAt: number;
 }
 
@@ -158,8 +160,10 @@ export const DEFAULT_FEED_SETTINGS: FeedSettings = {
 	savedArticlesFolder: 'Feed/Saved',
 	openSavedNote: true,
 	savedArticleTemplate: DEFAULT_SAVED_ARTICLE_TEMPLATE,
+	enableAiVoices: true,
 	geminiApiKey: '',
 	geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+	geminiBriskPace: true,
 	updatedAt: 0,
 };
 

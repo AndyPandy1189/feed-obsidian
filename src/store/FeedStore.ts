@@ -12,7 +12,7 @@ import {
 	ParsedFeed,
 	SyncedFeedData,
 } from '../types';
-import { ArticleCache, MemoryArticleCache } from './ArticleCache';
+import { ArticleCache, AudioCacheStats, CachedTtsAudioRecord, MemoryArticleCache } from './ArticleCache';
 import {
 	isArticlePinned,
 	makeArticleId,
@@ -790,6 +790,40 @@ export class FeedStore {
 		this.rebuildSnapshot();
 		this.emit();
 		return count;
+	}
+
+	async getCachedTtsAudio(cacheKey: string): Promise<CachedTtsAudioRecord | null> {
+		try {
+			return await this.cache.getTtsAudio(cacheKey);
+		} catch {
+			return null;
+		}
+	}
+
+	async putCachedTtsAudio(
+		record: Omit<CachedTtsAudioRecord, 'byteLength' | 'lastAccessedAt'>
+	): Promise<void> {
+		try {
+			await this.cache.putTtsAudio(record);
+		} catch (err) {
+			console.error('[Feed] Failed caching TTS audio in IndexedDB:', err);
+		}
+	}
+
+	async getTtsAudioCacheStats(): Promise<AudioCacheStats> {
+		try {
+			return await this.cache.getTtsAudioStats();
+		} catch {
+			return { count: 0, bytes: 0 };
+		}
+	}
+
+	async clearTtsAudioCache(): Promise<number> {
+		try {
+			return await this.cache.clearTtsAudio();
+		} catch {
+			return 0;
+		}
 	}
 
 	estimateSyncedSizeBytes(): number {
