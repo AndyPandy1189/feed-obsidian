@@ -1,7 +1,7 @@
 {
   "id": "feed",
   "name": "Feed",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "minAppVersion": "1.6.0",
   "description": "Read and organize RSS, Atom, and JSON feeds across desktop and mobile with card and list views, folders, a distraction-free reader, cross-device sync, Markdown export, and OPML support.",
   "author": "AndyPandy",

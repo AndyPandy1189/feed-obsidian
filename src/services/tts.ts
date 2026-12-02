@@ -35,7 +35,24 @@ export interface WordSpan {
 	text: string;
 }
 
+export interface GeminiBatchSegment {
+	chunk: SpeechChunk;
+	wordSpans: WordSpan[];
+	wordWeights: number[];
+	weightStart: number;
+	weightEnd: number;
+}
+
+export interface GeminiBatch {
+	startChunkIndex: number;
+	endChunkIndex: number;
+	text: string;
+	segments: GeminiBatchSegment[];
+	totalWeight: number;
+}
+
 const MAX_CHUNK_CHARS = 220;
+export const DEFAULT_GEMINI_BATCH_MAX_CHARS = 1400;
 
 const NATURAL_VOICE_KEYWORDS = [
 	'natural',
@@ -250,6 +267,122 @@ export function findChunkIndexForBlock(
 	}
 
 	return blockChunks[0].chunkIndex;
+}
+
+/**
+ * Groups consecutive SpeechChunks (across multiple sentences/paragraphs) into a single
+ * ~1,400-character batch for Gemini TTS so an article requires far fewer API requests
+ * (avoiding RPM throttling) and gets smoother multi-sentence prosody.
+ */
+export function buildGeminiBatch(
+	chunks: SpeechChunk[],
+	startIndex: number,
+	maxChars = DEFAULT_GEMINI_BATCH_MAX_CHARS
+): GeminiBatch | null {
+	if (chunks.length === 0 || startIndex < 0 || startIndex >= chunks.length) {
+		return null;
+	}
+
+	const segments: GeminiBatchSegment[] = [];
+	const textParts: string[] = [];
+	let charCount = 0;
+	let totalWeight = 0;
+	let endIndex = startIndex;
+
+	for (let i = startIndex; i < chunks.length; i++) {
+		const chunk = chunks[i];
+		const prevChunk = i > startIndex ? chunks[i - 1] : null;
+		const separator = prevChunk
+			? prevChunk.blockIndex !== chunk.blockIndex
+				? '\n\n'
+				: ' '
+			: '';
+
+		const projected = charCount + separator.length + chunk.text.length;
+		// Always include at least the starting chunk; stop before exceeding maxChars
+		if (i > startIndex && projected > maxChars) {
+			break;
+		}
+
+		// Natural pause weight between blocks/sentences for accurate timing alignment
+		if (prevChunk) {
+			totalWeight += prevChunk.blockIndex !== chunk.blockIndex ? 10 : 4;
+		}
+
+		const wordSpans = extractWordSpans(chunk.text);
+		const wordWeights = wordSpans.map((w) => Math.max(2, w.text.length + 1));
+		const segWeight = wordWeights.reduce((sum, w) => sum + w, 0) || 1;
+		const weightStart = totalWeight;
+		totalWeight += segWeight;
+
+		segments.push({
+			chunk,
+			wordSpans,
+			wordWeights,
+			weightStart,
+			weightEnd: totalWeight,
+		});
+
+		if (separator) textParts.push(separator);
+		textParts.push(chunk.text);
+		charCount = projected;
+		endIndex = i;
+	}
+
+	return {
+		startChunkIndex: startIndex,
+		endChunkIndex: endIndex,
+		text: textParts.join(''),
+		segments,
+		totalWeight: Math.max(1, totalWeight),
+	};
+}
+
+/**
+ * Maps a normalized audio playback progress (0..1) inside a multi-paragraph GeminiBatch
+ * to the exact active chunkIndex, DOM blockIndex, and active word highlight offsets.
+ */
+export function resolveHighlightInBatch(
+	batch: GeminiBatch,
+	progress01: number
+): { chunkIndex: number; highlight: TtsHighlightState } | null {
+	if (batch.segments.length === 0) return null;
+
+	const clamped = Math.max(0, Math.min(0.9999, progress01));
+	const targetWeight = clamped * batch.totalWeight;
+
+	let activeSeg = batch.segments[batch.segments.length - 1];
+	for (const seg of batch.segments) {
+		if (targetWeight <= seg.weightEnd) {
+			activeSeg = seg;
+			break;
+		}
+	}
+
+	const { chunk, wordSpans, wordWeights, weightStart } = activeSeg;
+	let activeWord: WordSpan | undefined = wordSpans[wordSpans.length - 1];
+
+	if (wordSpans.length > 0) {
+		let acc = weightStart;
+		for (let i = 0; i < wordSpans.length; i++) {
+			acc += wordWeights[i];
+			if (targetWeight <= acc) {
+				activeWord = wordSpans[i];
+				break;
+			}
+		}
+	}
+
+	return {
+		chunkIndex: chunk.chunkIndex,
+		highlight: {
+			blockIndex: chunk.blockIndex,
+			chunkStartInBlock: chunk.startInBlock,
+			chunkEndInBlock: chunk.endInBlock,
+			wordStartInBlock: activeWord ? chunk.startInBlock + activeWord.start : -1,
+			wordEndInBlock: activeWord ? chunk.startInBlock + activeWord.end : -1,
+		},
+	};
 }
 
 /**

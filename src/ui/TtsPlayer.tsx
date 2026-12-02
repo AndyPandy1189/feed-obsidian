@@ -8,14 +8,16 @@ import {
 	synthesizeGeminiSpeech,
 } from '../services/geminiTts';
 import {
+	buildGeminiBatch,
 	extractWordSpans,
 	formatVoiceLabel,
+	GeminiBatch,
 	isSpeechSynthesisSupported,
 	rankVoices,
+	resolveHighlightInBatch,
 	resolveWordBounds,
 	SpeechChunk,
 	TtsHighlightState,
-	WordSpan,
 } from '../services/tts';
 
 const STORAGE_KEY_VOICE = 'feed-tts-voice-id';
@@ -49,29 +51,6 @@ function loadStoredRate(): number {
 		// Ignore storage access errors
 	}
 	return 1;
-}
-
-function pickWordSpanByProgress(wordSpans: WordSpan[], progress01: number): WordSpan | undefined {
-	if (wordSpans.length === 0) return undefined;
-	if (wordSpans.length === 1) return wordSpans[0];
-
-	const clamped = Math.max(0, Math.min(0.9999, progress01));
-	let totalWeight = 0;
-	const weights = wordSpans.map((w) => {
-		const weight = Math.max(2, w.text.length + 1);
-		totalWeight += weight;
-		return weight;
-	});
-
-	const target = clamped * totalWeight;
-	let acc = 0;
-	for (let i = 0; i < wordSpans.length; i++) {
-		acc += weights[i];
-		if (target <= acc) {
-			return wordSpans[i];
-		}
-	}
-	return wordSpans[wordSpans.length - 1];
 }
 
 export interface TtsJumpRequest {
@@ -114,13 +93,16 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 	const [chunkIndex, setChunkIndex] = React.useState<number>(0);
 	const [isPlaying, setIsPlaying] = React.useState<boolean>(false);
 	const [isLoadingAudio, setIsLoadingAudio] = React.useState<boolean>(false);
+	const [statusMessage, setStatusMessage] = React.useState<string>('');
 
 	// Monotonic session token prevents stale callbacks after cancel/skip/voice switch
 	const sessionRef = React.useRef<number>(0);
 	const fallbackTimersRef = React.useRef<number[]>([]);
 	const audioPollIntervalRef = React.useRef<number | null>(null);
 	const audioElRef = React.useRef<HTMLAudioElement | null>(null);
-	const pausedAudioChunkRef = React.useRef<number>(-1);
+
+	// Track active Gemini multi-paragraph batch so pause/resume and in-batch seeking need zero extra API calls
+	const activeBatchRef = React.useRef<{ batch: GeminiBatch; voiceName: string; model: string } | null>(null);
 
 	// Cache of generated Gemini audio Blob URLs for the current article
 	const audioUrlCacheRef = React.useRef<Map<string, string>>(new Map());
@@ -217,7 +199,6 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 				}
 			}
 
-			// Prefer Gemini if configured (especially on Android where system voices don't exist)
 			if (hasGeminiKey) {
 				return `${GEMINI_PREFIX}${DEFAULT_GEMINI_VOICE}`;
 			}
@@ -229,10 +210,11 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 	}, [hasGeminiKey, systemSupported, systemVoices]);
 
 	const cancelAllPlayback = React.useCallback(
-		(keepPausedAudio = false) => {
+		(keepActiveBatch = false) => {
 			sessionRef.current += 1;
 			clearFallbackTimers();
 			setIsLoadingAudio(false);
+			setStatusMessage('');
 
 			if (systemSupported) {
 				try {
@@ -249,13 +231,15 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 				el.ontimeupdate = null;
 				try {
 					el.pause();
-					if (!keepPausedAudio) {
+					if (!keepActiveBatch) {
 						el.currentTime = 0;
-						pausedAudioChunkRef.current = -1;
+						activeBatchRef.current = null;
 					}
 				} catch {
 					// Ignore audio reset errors
 				}
+			} else if (!keepActiveBatch) {
+				activeBatchRef.current = null;
 			}
 		},
 		[systemSupported, clearFallbackTimers]
@@ -275,7 +259,12 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 	);
 
 	const getOrFetchGeminiAudioUrl = React.useCallback(
-		async (text: string, voiceName: string): Promise<string> => {
+		async (
+			text: string,
+			voiceName: string,
+			sessionToken: number,
+			isPrefetch = false
+		): Promise<string> => {
 			const model = geminiModelRef.current;
 			const apiKey = geminiKeyRef.current.trim();
 			const cacheKey = `${model}::${voiceName}::${text}`;
@@ -292,6 +281,12 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 					model,
 					voiceName,
 					text,
+					onStatus: (msg) => {
+						if (!isPrefetch && sessionRef.current === sessionToken) {
+							setStatusMessage(msg);
+						}
+					},
+					isCancelled: () => !isPrefetch && sessionRef.current !== sessionToken,
 				});
 				const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mimeType });
 				const url = URL.createObjectURL(blob);
@@ -309,6 +304,85 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 		[]
 	);
 
+	const startBatchHighlightSync = React.useCallback(
+		(audio: HTMLAudioElement, batch: GeminiBatch, voiceName: string, mySession: number) => {
+			clearFallbackTimers();
+			let prefetchedNext = false;
+
+			const syncTick = () => {
+				if (sessionRef.current !== mySession) return;
+				if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+
+				const progress = audio.currentTime / audio.duration;
+				const resolved = resolveHighlightInBatch(batch, progress);
+				if (resolved) {
+					if (resolved.chunkIndex !== chunkIndexRef.current) {
+						setChunkIndex(resolved.chunkIndex);
+						chunkIndexRef.current = resolved.chunkIndex;
+					}
+					onHighlightChange?.(resolved.highlight);
+				}
+
+				// Delayed prefetch: only fetch the next batch after ~55% of this batch has played
+				// (or <=18s remaining) to avoid bursting Gemini RPM rate limits on initial Play.
+				const remainingSeconds = (audio.duration - audio.currentTime) / Math.max(0.5, audio.playbackRate || 1);
+				if (!prefetchedNext && (progress >= 0.55 || remainingSeconds <= 18)) {
+					prefetchedNext = true;
+					const nextStart = batch.endChunkIndex + 1;
+					const nextBatch = buildGeminiBatch(chunksRef.current, nextStart);
+					if (nextBatch) {
+						void getOrFetchGeminiAudioUrl(nextBatch.text, voiceName, mySession, true).catch(() => {});
+					}
+				}
+			};
+
+			audio.ontimeupdate = syncTick;
+			audioPollIntervalRef.current = window.setInterval(syncTick, 80);
+		},
+		[clearFallbackTimers, getOrFetchGeminiAudioUrl, onHighlightChange]
+	);
+
+	/**
+	 * Attempts to seek instantly within the already-loaded Gemini audio batch when the user
+	 * skips sentences or clicks another paragraph inside the same batch (zero extra API calls!).
+	 */
+	const trySeekInsideActiveGeminiBatch = React.useCallback(
+		(targetChunkIndex: number, desiredVoiceId: string, desiredRate: number): boolean => {
+			if (!desiredVoiceId.startsWith(GEMINI_PREFIX)) return false;
+			const active = activeBatchRef.current;
+			const audio = audioElRef.current;
+			if (!active || !audio || !audio.src || !Number.isFinite(audio.duration) || audio.duration <= 0) {
+				return false;
+			}
+			const voiceName = desiredVoiceId.slice(GEMINI_PREFIX.length);
+			if (active.voiceName !== voiceName || active.model !== geminiModelRef.current) {
+				return false;
+			}
+
+			const seg = active.batch.segments.find((s) => s.chunk.chunkIndex === targetChunkIndex);
+			if (!seg) return false;
+
+			const ratio = seg.weightStart / active.batch.totalWeight;
+			audio.currentTime = Math.max(0, Math.min(audio.duration - 0.05, ratio * audio.duration));
+			audio.playbackRate = desiredRate;
+			setChunkIndex(targetChunkIndex);
+			chunkIndexRef.current = targetChunkIndex;
+
+			const firstWord = seg.wordSpans[0];
+			emitChunkHighlight(seg.chunk, firstWord ? firstWord.start : -1, firstWord ? firstWord.end : -1);
+
+			if (!isPlayingRef.current) {
+				setIsPlaying(true);
+				isPlayingRef.current = true;
+				const mySession = sessionRef.current;
+				startBatchHighlightSync(audio, active.batch, voiceName, mySession);
+				void audio.play().catch(() => {});
+			}
+			return true;
+		},
+		[emitChunkHighlight, startBatchHighlightSync]
+	);
+
 	const speakFrom = React.useCallback(
 		(startIndex: number, overrideVoiceId?: string, overrideRate?: number) => {
 			const list = chunksRef.current;
@@ -320,6 +394,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 			}
 
 			const chosenVoiceId = overrideVoiceId ?? voiceIdRef.current;
+			const activeRate = overrideRate ?? rateRef.current;
 			const useGemini =
 				chosenVoiceId.startsWith(GEMINI_PREFIX) || (!systemSupported && Boolean(geminiKeyRef.current.trim()));
 
@@ -336,6 +411,12 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 			}
 
 			const clampedIndex = Math.max(0, Math.min(startIndex, list.length - 1));
+
+			// Fast path: if jumping within the currently loaded Gemini batch, seek instantly with 0 API calls
+			if (useGemini && trySeekInsideActiveGeminiBatch(clampedIndex, chosenVoiceId, activeRate)) {
+				return;
+			}
+
 			cancelAllPlayback(false);
 			const mySession = sessionRef.current;
 
@@ -349,78 +430,85 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 					? chosenVoiceId.slice(GEMINI_PREFIX.length)
 					: DEFAULT_GEMINI_VOICE;
 
-				const playGeminiIndex = async (idx: number) => {
+				const playGeminiBatchFrom = async (batchStartIdx: number) => {
 					if (sessionRef.current !== mySession) return;
 					clearFallbackTimers();
 
 					const currentList = chunksRef.current;
-					if (idx >= currentList.length) {
+					if (batchStartIdx >= currentList.length) {
 						setIsPlaying(false);
 						isPlayingRef.current = false;
 						setIsLoadingAudio(false);
+						setStatusMessage('');
 						setChunkIndex(0);
 						chunkIndexRef.current = 0;
-						pausedAudioChunkRef.current = -1;
+						activeBatchRef.current = null;
 						onHighlightChange?.(null);
 						return;
 					}
 
-					const chunk = currentList[idx];
-					setChunkIndex(idx);
-					chunkIndexRef.current = idx;
+					const batch = buildGeminiBatch(currentList, batchStartIdx);
+					if (!batch) {
+						setIsPlaying(false);
+						isPlayingRef.current = false;
+						return;
+					}
 
-					const wordSpans = extractWordSpans(chunk.text);
-					const firstWord = wordSpans[0];
-					emitChunkHighlight(chunk, firstWord ? firstWord.start : -1, firstWord ? firstWord.end : -1);
+					const firstSeg = batch.segments[0];
+					setChunkIndex(batch.startChunkIndex);
+					chunkIndexRef.current = batch.startChunkIndex;
+					if (firstSeg) {
+						const firstWord = firstSeg.wordSpans[0];
+						emitChunkHighlight(
+							firstSeg.chunk,
+							firstWord ? firstWord.start : -1,
+							firstWord ? firstWord.end : -1
+						);
+					}
 
-					// Prefetch next chunk in parallel once current fetch starts/completes
-					const cacheKey = `${geminiModelRef.current}::${geminiVoiceName}::${chunk.text}`;
+					const cacheKey = `${geminiModelRef.current}::${geminiVoiceName}::${batch.text}`;
 					if (!audioUrlCacheRef.current.has(cacheKey)) {
 						setIsLoadingAudio(true);
+						setStatusMessage('Generating Gemini voice audio…');
 					}
 
 					let blobUrl: string;
 					try {
-						blobUrl = await getOrFetchGeminiAudioUrl(chunk.text, geminiVoiceName);
+						blobUrl = await getOrFetchGeminiAudioUrl(batch.text, geminiVoiceName, mySession, false);
 					} catch (err) {
 						if (sessionRef.current !== mySession) return;
 						setIsLoadingAudio(false);
+						setStatusMessage('');
 						setIsPlaying(false);
 						isPlayingRef.current = false;
 						const msg = err instanceof Error ? err.message : String(err);
-						new Notice(msg);
+						if (msg !== 'Cancelled') {
+							new Notice(msg);
+						}
 						return;
 					}
 
 					if (sessionRef.current !== mySession) return;
 					setIsLoadingAudio(false);
-
-					// Prefetch the very next sentence while this one plays so transitions are seamless
-					const nextChunk = currentList[idx + 1];
-					if (nextChunk) {
-						void getOrFetchGeminiAudioUrl(nextChunk.text, geminiVoiceName).catch(() => {});
-					}
+					setStatusMessage('');
 
 					const audio = getAudioEl();
 					audio.src = blobUrl;
 					audio.playbackRate = overrideRate ?? rateRef.current;
 
-					const syncWordToAudio = () => {
-						if (sessionRef.current !== mySession) return;
-						if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
-						const progress = audio.currentTime / audio.duration;
-						const span = pickWordSpanByProgress(wordSpans, progress);
-						if (span) {
-							emitChunkHighlight(chunk, span.start, span.end);
-						}
+					activeBatchRef.current = {
+						batch,
+						voiceName: geminiVoiceName,
+						model: geminiModelRef.current,
 					};
 
-					audio.ontimeupdate = syncWordToAudio;
+					startBatchHighlightSync(audio, batch, geminiVoiceName, mySession);
+
 					audio.onended = () => {
 						if (sessionRef.current !== mySession) return;
 						clearFallbackTimers();
-						pausedAudioChunkRef.current = -1;
-						void playGeminiIndex(idx + 1);
+						activeBatchRef.current = null;
+						void playGeminiBatchFrom(batch.endChunkIndex + 1);
 					};
 					audio.onerror = () => {
 						if (sessionRef.current !== mySession) return;
@@ -429,9 +517,6 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 						isPlayingRef.current = false;
 						new Notice('Audio playback failed on this device.');
 					};
-
-					audioPollIntervalRef.current = window.setInterval(syncWordToAudio, 80);
-					pausedAudioChunkRef.current = idx;
 
 					try {
 						await audio.play();
@@ -445,7 +530,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 					}
 				};
 
-				void playGeminiIndex(clampedIndex);
+				void playGeminiBatchFrom(clampedIndex);
 				return;
 			}
 
@@ -476,14 +561,13 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 				const firstWord = wordSpans[0];
 				emitChunkHighlight(chunk, firstWord ? firstWord.start : -1, firstWord ? firstWord.end : -1);
 
-				const activeRate = overrideRate ?? rateRef.current;
 				const utterance = new SpeechSynthesisUtterance(chunk.text);
 				const matchedVoice = systemVoicesRef.current.find((v) => v.voiceURI === targetSystemUri);
 				if (matchedVoice) {
 					utterance.voice = matchedVoice;
 					utterance.lang = matchedVoice.lang;
 				}
-				utterance.rate = activeRate;
+				utterance.rate = overrideRate ?? rateRef.current;
 
 				let sawNativeBoundary = false;
 
@@ -494,7 +578,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 					const probeTimer = window.setTimeout(() => {
 						if (sessionRef.current !== mySession || sawNativeBoundary) return;
 
-						const msPerChar = 60_000 / (165 * 5.2 * Math.max(0.5, activeRate));
+						const msPerChar = 60_000 / (165 * 5.2 * Math.max(0.5, utterance.rate));
 						let elapsed = 0;
 						for (let w = 1; w < wordSpans.length; w++) {
 							const prevLen = Math.max(2, wordSpans[w - 1].text.length + 1);
@@ -552,16 +636,18 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 		},
 		[
 			systemSupported,
+			trySeekInsideActiveGeminiBatch,
 			cancelAllPlayback,
 			clearFallbackTimers,
 			emitChunkHighlight,
 			getOrFetchGeminiAudioUrl,
 			getAudioEl,
+			startBatchHighlightSync,
 			onHighlightChange,
 		]
 	);
 
-	// Stop and reset when article changes; start immediately on initial mount (no setTimeout delay for iOS gesture compatibility)
+	// Stop and reset when article changes; start immediately on initial mount
 	const mountedArticleRef = React.useRef<string | null>(null);
 	React.useEffect(() => {
 		const isInitialMount = mountedArticleRef.current === null;
@@ -577,7 +663,6 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 
 		const canPlayAnything = hasGeminiKey || systemSupported;
 		if (isInitialMount && autoStart && canPlayAnything && chunks.length > 0) {
-			// Resolve initial voice synchronously so initial playback starts without extra timer delay (important on iOS)
 			let initialVoice = voiceIdRef.current;
 			if (!initialVoice) {
 				if (hasGeminiKey) {
@@ -625,8 +710,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 	const handleTogglePlayPause = () => {
 		const isGeminiSelected = voiceIdRef.current.startsWith(GEMINI_PREFIX);
 		if (isPlaying) {
-			if (isGeminiSelected && audioElRef.current && pausedAudioChunkRef.current === chunkIndexRef.current) {
-				// Pause Gemini <audio> right at the exact millisecond
+			if (isGeminiSelected && audioElRef.current && activeBatchRef.current) {
 				clearFallbackTimers();
 				audioElRef.current.pause();
 				setIsPlaying(false);
@@ -636,28 +720,20 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 				setIsPlaying(false);
 			}
 		} else {
-			// Resume paused Gemini audio seamlessly from the exact timestamp if same chunk
 			if (
 				isGeminiSelected &&
 				audioElRef.current &&
 				audioElRef.current.src &&
-				pausedAudioChunkRef.current === chunkIndexRef.current &&
+				activeBatchRef.current &&
 				audioElRef.current.currentTime > 0 &&
 				!audioElRef.current.ended
 			) {
 				const audio = audioElRef.current;
-				const chunk = chunksRef.current[chunkIndexRef.current];
-				const wordSpans = chunk ? extractWordSpans(chunk.text) : [];
+				const active = activeBatchRef.current;
 				audio.playbackRate = rateRef.current;
 				setIsPlaying(true);
 				isPlayingRef.current = true;
-				if (chunk) {
-					audioPollIntervalRef.current = window.setInterval(() => {
-						if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
-						const span = pickWordSpanByProgress(wordSpans, audio.currentTime / audio.duration);
-						if (span) emitChunkHighlight(chunk, span.start, span.end);
-					}, 80);
-				}
+				startBatchHighlightSync(audio, active.batch, active.voiceName, sessionRef.current);
 				void audio.play().catch(() => {
 					speakFrom(chunkIndexRef.current);
 				});
@@ -669,10 +745,10 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 
 	const handleSkipPrev = () => {
 		const nextIdx = Math.max(0, chunkIndexRef.current - 1);
-		pausedAudioChunkRef.current = -1;
 		if (isPlayingRef.current) {
 			speakFrom(nextIdx);
 		} else {
+			activeBatchRef.current = null;
 			setChunkIndex(nextIdx);
 			const target = chunks[nextIdx];
 			if (target) emitChunkHighlight(target, -1, -1);
@@ -681,10 +757,10 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 
 	const handleSkipNext = () => {
 		const nextIdx = Math.min(chunks.length - 1, chunkIndexRef.current + 1);
-		pausedAudioChunkRef.current = -1;
 		if (isPlayingRef.current) {
 			speakFrom(nextIdx);
 		} else {
+			activeBatchRef.current = null;
 			setChunkIndex(nextIdx);
 			const target = chunks[nextIdx];
 			if (target) emitChunkHighlight(target, -1, -1);
@@ -694,7 +770,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 	const handleVoiceChange = (nextVoiceId: string) => {
 		setSelectedVoiceId(nextVoiceId);
 		voiceIdRef.current = nextVoiceId;
-		pausedAudioChunkRef.current = -1;
+		activeBatchRef.current = null;
 		try {
 			window.localStorage.setItem(STORAGE_KEY_VOICE, nextVoiceId);
 		} catch {
@@ -713,7 +789,6 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 		} catch {
 			// Ignore storage errors
 		}
-		// Gemini <audio> supports live playbackRate changes without re-fetching!
 		if (isPlayingRef.current && voiceIdRef.current.startsWith(GEMINI_PREFIX) && audioElRef.current) {
 			audioElRef.current.playbackRate = nextRate;
 			return;
@@ -730,7 +805,6 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 		onClose();
 	};
 
-	// Neither Gemini API key nor OS speechSynthesis available (e.g., Android before adding Gemini key)
 	if (!hasGeminiKey && !systemSupported) {
 		return (
 			<div className="feed-tts-bar" role="region" aria-label="Text-to-speech setup">
@@ -872,9 +946,9 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 					<span className="feed-tts-counter">
 						{Math.min(chunkIndex + 1, chunks.length)} / {chunks.length}
 					</span>
-					<span className="feed-tts-caption hide-on-mobile" title={currentPreview}>
-						{isLoadingAudio
-							? 'Generating Gemini voice audio…'
+					<span className="feed-tts-caption hide-on-mobile" title={statusMessage || currentPreview}>
+						{statusMessage
+							? statusMessage
 							: isPlaying
 								? currentPreview
 								: 'Click any line in the article to start reading there'}

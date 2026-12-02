@@ -7,11 +7,13 @@ import {
 	wrapPcmAsWav,
 } from '../src/services/geminiVoices.ts';
 import {
+	buildGeminiBatch,
 	buildSpeechChunks,
 	buildSpeechChunksFromBlocks,
 	findChunkIndexForBlock,
 	formatVoiceLabel,
 	rankVoices,
+	resolveHighlightInBatch,
 	resolveWordBounds,
 	splitBlockTextIntoChunks,
 	VoiceOption,
@@ -117,4 +119,35 @@ test('wrapPcmAsWav produces a valid 44-byte RIFF/WAVE header around 24kHz 16-bit
 	assert.equal(parseSampleRateFromMime(undefined), 24000);
 	assert.deepEqual(Array.from(decodeBase64ToBytes('AQIDBA==')), [1, 2, 3, 4]);
 	assert.equal(GEMINI_TTS_VOICES.length, 30);
+});
+
+test('buildGeminiBatch groups multiple paragraphs up to maxChars and maps progress across blocks', () => {
+	const chunks = buildSpeechChunksFromBlocks([
+		{ blockIndex: 0, text: 'Article Headline' },
+		{ blockIndex: 1, text: 'First paragraph has two sentences. Here is the second one.' },
+		{ blockIndex: 2, text: 'Second paragraph continues the story with more detail.' },
+		{ blockIndex: 3, text: 'Third paragraph wraps everything up cleanly.' },
+	]);
+
+	// All 5 chunks fit easily in one 1400-char Gemini batch
+	const fullBatch = buildGeminiBatch(chunks, 0, 1400);
+	assert.ok(fullBatch);
+	assert.equal(fullBatch.startChunkIndex, 0);
+	assert.equal(fullBatch.endChunkIndex, chunks.length - 1);
+	assert.ok(fullBatch.text.includes('\n\n'));
+
+	// Progress near 0 highlights block 0 (Headline); progress near 0.95 highlights block 3
+	const startState = resolveHighlightInBatch(fullBatch, 0.01);
+	const endState = resolveHighlightInBatch(fullBatch, 0.95);
+	assert.equal(startState?.highlight.blockIndex, 0);
+	assert.equal(endState?.highlight.blockIndex, 3);
+	assert.ok((endState?.highlight.wordEndInBlock ?? 0) > (endState?.highlight.wordStartInBlock ?? 0));
+
+	// Tighter char cap splits cleanly into sequential batches
+	const smallBatch = buildGeminiBatch(chunks, 0, 80);
+	assert.ok(smallBatch);
+	assert.ok(smallBatch.endChunkIndex < chunks.length - 1);
+	const nextBatch = buildGeminiBatch(chunks, smallBatch.endChunkIndex + 1, 80);
+	assert.ok(nextBatch);
+	assert.equal(nextBatch.startChunkIndex, smallBatch.endChunkIndex + 1);
 });
