@@ -204,7 +204,17 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 		}
 	};
 
-	const ttsSupported = isSpeechSynthesisSupported();
+	const settings = plugin.store.getSettings();
+	const geminiApiKey = settings.geminiApiKey || '';
+	const geminiTtsModel = settings.geminiTtsModel || 'gemini-2.5-flash-preview-tts';
+
+	const handleOpenFeedSettings = React.useCallback(() => {
+		const appWithSetting = plugin.app as unknown as {
+			setting?: { open: () => void; openTabById: (id: string) => void };
+		};
+		appWithSetting.setting?.open();
+		appWithSetting.setting?.openTabById(plugin.manifest.id);
+	}, [plugin]);
 
 	const handleSaveOrOpenNote = async () => {
 		setSavingNote(true);
@@ -392,42 +402,48 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 							{savingNote ? 'Saving…' : isSaved ? 'Open Note' : 'Save Note'}
 						</button>
 
-						{ttsSupported && (
-							<button
-								type="button"
-								className={`feed-icon-button ${showTtsPlayer || isTtsPlaying ? 'is-speaking' : ''}`}
-								onClick={() => {
-									setShowTtsPlayer((v) => {
-										if (v) {
-											setTtsHighlight(null);
-											setIsTtsPlaying(false);
-										}
-										return !v;
-									});
-								}}
-								title={showTtsPlayer ? 'Close audio reader' : 'Listen to article'}
-								aria-label={showTtsPlayer ? 'Close audio reader' : 'Listen to article'}
+						<button
+							type="button"
+							className={`feed-icon-button ${showTtsPlayer || isTtsPlaying ? 'is-speaking' : ''}`}
+							onClick={() => {
+								if (!showTtsPlayer && isSpeechSynthesisSupported() && !geminiApiKey.trim()) {
+									// Prime WebKit speechSynthesis synchronously inside the tap gesture for iOS compatibility
+									try {
+										window.speechSynthesis.cancel();
+									} catch {
+										// Ignore WebView quirks
+									}
+								}
+								setShowTtsPlayer((v) => {
+									if (v) {
+										setTtsHighlight(null);
+										setIsTtsPlaying(false);
+									}
+									return !v;
+								});
+							}}
+							title={showTtsPlayer ? 'Close audio reader' : 'Listen to article'}
+							aria-label={showTtsPlayer ? 'Close audio reader' : 'Listen to article'}
+						>
+							<svg
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								strokeWidth="2"
+								strokeLinecap="round"
+								strokeLinejoin="round"
+								width="15"
+								height="15"
+								aria-hidden="true"
 							>
-								<svg
-									viewBox="0 0 24 24"
-									fill="none"
-									stroke="currentColor"
-									strokeWidth="2"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-									width="15"
-									height="15"
-									aria-hidden="true"
-								>
-									<path d="M2 10v3" />
-									<path d="M6 6v11" />
-									<path d="M10 3v18" />
-									<path d="M14 8v7" />
-									<path d="M18 5v13" />
-									<path d="M22 10v3" />
-								</svg>
-							</button>
-						)}
+								<path d="M2 10v3" />
+								<path d="M6 6v11" />
+								<path d="M10 3v18" />
+								<path d="M14 8v7" />
+								<path d="M18 5v13" />
+								<path d="M22 10v3" />
+							</svg>
+						</button>
 
 						{article.link && (
 							<button
@@ -494,10 +510,13 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 					<TtsPlayer
 						articleId={article.id}
 						chunks={speechChunks}
+						geminiApiKey={geminiApiKey}
+						geminiModel={geminiTtsModel}
 						jumpRequest={ttsJumpRequest}
 						autoStart={true}
 						onPlayingChange={setIsTtsPlaying}
 						onHighlightChange={setTtsHighlight}
+						onOpenSettings={handleOpenFeedSettings}
 						onClose={() => {
 							setShowTtsPlayer(false);
 							setIsTtsPlaying(false);

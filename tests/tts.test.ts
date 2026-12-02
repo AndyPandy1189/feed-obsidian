@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	decodeBase64ToBytes,
+	GEMINI_TTS_VOICES,
+	parseSampleRateFromMime,
+	wrapPcmAsWav,
+} from '../src/services/geminiVoices.ts';
+import {
 	buildSpeechChunks,
 	buildSpeechChunksFromBlocks,
 	findChunkIndexForBlock,
@@ -81,4 +87,34 @@ test('resolveWordBounds resolves exact word boundaries with or without charLengt
 	assert.deepEqual(resolveWordBounds(sentence, 6), { start: 6, end: 15 });
 	assert.deepEqual(resolveWordBounds(sentence, 16), { start: 16, end: 22 });
 	assert.equal(sentence.slice(6, 15), 'beautiful');
+});
+
+test('wrapPcmAsWav produces a valid 44-byte RIFF/WAVE header around 24kHz 16-bit mono PCM', () => {
+	const pcm = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+	const wav = wrapPcmAsWav(pcm, 24000, 1, 16);
+	assert.equal(wav.byteLength, 44 + pcm.byteLength);
+
+	const view = new DataView(wav.buffer);
+	const ascii = (offset: number, len: number) =>
+		String.fromCharCode(...Array.from(wav.slice(offset, offset + len)));
+
+	assert.equal(ascii(0, 4), 'RIFF');
+	assert.equal(view.getUint32(4, true), 36 + pcm.byteLength);
+	assert.equal(ascii(8, 4), 'WAVE');
+	assert.equal(ascii(12, 4), 'fmt ');
+	assert.equal(view.getUint16(20, true), 1); // PCM
+	assert.equal(view.getUint16(22, true), 1); // mono
+	assert.equal(view.getUint32(24, true), 24000); // sampleRate
+	assert.equal(view.getUint32(28, true), 48000); // byteRate
+	assert.equal(view.getUint16(32, true), 2); // blockAlign
+	assert.equal(view.getUint16(34, true), 16); // bitsPerSample
+	assert.equal(ascii(36, 4), 'data');
+	assert.equal(view.getUint32(40, true), pcm.byteLength);
+	assert.deepEqual(Array.from(wav.slice(44)), Array.from(pcm));
+
+	assert.equal(parseSampleRateFromMime('audio/L16;codec=pcm;rate=24000'), 24000);
+	assert.equal(parseSampleRateFromMime('audio/L16;rate=16000'), 16000);
+	assert.equal(parseSampleRateFromMime(undefined), 24000);
+	assert.deepEqual(Array.from(decodeBase64ToBytes('AQIDBA==')), [1, 2, 3, 4]);
+	assert.equal(GEMINI_TTS_VOICES.length, 30);
 });

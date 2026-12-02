@@ -113,6 +113,36 @@ export class FeedSettingTab extends PluginSettingTab {
 					});
 			});
 
+		new Setting(containerEl).setName('Text-to-speech').setHeading();
+
+		new Setting(containerEl)
+			.setName('Gemini API key')
+			.setDesc(
+				'Optional Google AI Studio API key to enable natural Gemini voices in the reader on Android, iOS, and desktop. Choose your voice directly in the audio player.'
+			)
+			.addText((text) => {
+				text.inputEl.type = 'password';
+				text
+					.setPlaceholder('Enter your Gemini API key')
+					.setValue(settings.geminiApiKey || '')
+					.onChange(async (value) => {
+						await this.plugin.store.updateSettings({ geminiApiKey: value.trim() });
+					});
+			});
+
+		new Setting(containerEl)
+			.setName('Gemini TTS model')
+			.setDesc('Model used when a Gemini voice is selected in the article reader.')
+			.addDropdown((dropdown) => {
+				dropdown
+					.addOption('gemini-2.5-flash-preview-tts', 'Gemini 2.5 Flash TTS (faster, lower cost)')
+					.addOption('gemini-2.5-pro-preview-tts', 'Gemini 2.5 Pro TTS (higher expressiveness)')
+					.setValue(settings.geminiTtsModel || 'gemini-2.5-flash-preview-tts')
+					.onChange(async (value) => {
+						await this.plugin.store.updateSettings({ geminiTtsModel: value });
+					});
+			});
+
 		new Setting(containerEl).setName('Saving articles to vault').setHeading();
 
 		new Setting(containerEl)

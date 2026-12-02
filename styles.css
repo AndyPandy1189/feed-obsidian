@@ -1418,6 +1418,15 @@
 .feed-tts-unsupported {
 	font-size: 12.5px;
 	color: var(--text-muted);
+	flex: 1 1 200px;
+	line-height: 1.4;
+}
+
+.feed-tts-setup-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-shrink: 0;
 }
 
 /* Speechify-style block & active-word highlighting inside reader */
