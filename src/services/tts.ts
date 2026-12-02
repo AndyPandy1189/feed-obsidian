@@ -32,8 +32,19 @@ function splitIntoSentences(text: string): string[] {
 	const cleaned = text.replace(/\s+/g, ' ').trim();
 	if (!cleaned) return [];
 
-	// Split at sentence-ending punctuation followed by whitespace
-	const rawSentences = cleaned.split(/(?<=[.!?…])\s+/);
+	// Split at sentence-ending punctuation followed by whitespace (no regex lookbehind for iOS <16.4 compatibility)
+	const rawSentences: string[] = [];
+	const sentenceEndRegex = /[.!?…]+\s+/g;
+	let lastIndex = 0;
+	let match: RegExpExecArray | null;
+	while ((match = sentenceEndRegex.exec(cleaned)) !== null) {
+		const end = match.index + match[0].length;
+		rawSentences.push(cleaned.slice(lastIndex, end).trim());
+		lastIndex = end;
+	}
+	if (lastIndex < cleaned.length) {
+		rawSentences.push(cleaned.slice(lastIndex).trim());
+	}
 	const chunks: string[] = [];
 
 	for (const sentence of rawSentences) {
