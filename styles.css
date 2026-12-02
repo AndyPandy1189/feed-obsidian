@@ -258,6 +258,12 @@
 	border-color: rgba(22, 163, 74, 0.55);
 }
 
+.feed-icon-button.is-speaking {
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	border-color: var(--interactive-accent);
+}
+
 .feed-view-toggles {
 	display: flex;
 	background: var(--background-primary-alt);
@@ -1255,6 +1261,165 @@
 	padding: 28px clamp(20px, 4.5%, 56px) 64px clamp(20px, 4.5%, 56px);
 }
 
+/* ================= TEXT-TO-SPEECH PLAYER BAR ================= */
+
+.feed-tts-bar {
+	padding: 10px 16px;
+	background-color: var(--background-secondary-alt, var(--background-secondary));
+	border-bottom: 1px solid var(--background-modifier-border);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	flex-shrink: 0;
+}
+
+.feed-tts-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+
+.feed-tts-controls {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
+.feed-tts-play-btn {
+	width: 34px;
+	height: 34px;
+	border-radius: 50%;
+	border: none;
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 13px;
+	padding: 0;
+	flex-shrink: 0;
+}
+
+.feed-tts-play-btn:hover:not(:disabled) {
+	background-color: var(--interactive-accent-hover);
+}
+
+.feed-tts-play-btn:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.feed-tts-step-btn,
+.feed-tts-close-btn {
+	width: 30px;
+	height: 30px;
+	font-size: 13px;
+}
+
+.feed-tts-rate-select {
+	height: 32px;
+	padding: 0 24px 0 10px;
+	border-radius: 100px;
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 12.5px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.feed-tts-voice-wrap {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 1 1 220px;
+	min-width: 0;
+	justify-content: flex-end;
+}
+
+.feed-tts-voice-select {
+	flex: 1 1 auto;
+	min-width: 0;
+	max-width: 340px;
+	height: 32px;
+	padding: 0 28px 0 10px;
+	border-radius: 8px;
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 12.5px;
+	line-height: 1.25;
+	cursor: pointer;
+	text-overflow: ellipsis;
+}
+
+.feed-tts-voice-select option,
+.feed-tts-rate-select option {
+	background-color: var(--background-primary);
+	color: var(--text-normal);
+}
+
+.feed-tts-progress-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+
+.feed-tts-progress {
+	width: 120px;
+	height: 5px;
+	flex-shrink: 0;
+	appearance: none;
+	-webkit-appearance: none;
+	border: none;
+	border-radius: 999px;
+	overflow: hidden;
+	background-color: var(--background-modifier-border);
+}
+
+.feed-tts-progress::-webkit-progress-bar {
+	background-color: var(--background-modifier-border);
+	border-radius: 999px;
+}
+
+.feed-tts-progress::-webkit-progress-value {
+	background-color: var(--interactive-accent);
+	border-radius: 999px;
+}
+
+.feed-tts-progress::-moz-progress-bar {
+	background-color: var(--interactive-accent);
+	border-radius: 999px;
+}
+
+.feed-tts-counter {
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--text-muted);
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+.feed-tts-caption {
+	font-size: 12px;
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+	flex: 1;
+}
+
+.feed-tts-unsupported {
+	font-size: 12.5px;
+	color: var(--text-muted);
+}
+
 .feed-reader-article {
 	max-width: 100%;
 	margin: 0 auto;
@@ -1790,6 +1955,24 @@
 
 	.feed-reader-toolbar {
 		padding: 8px 10px;
+	}
+
+	.feed-tts-bar {
+		padding: 8px 10px;
+	}
+
+	.feed-tts-voice-wrap {
+		flex: 1 1 100%;
+		justify-content: space-between;
+	}
+
+	.feed-tts-voice-select {
+		max-width: none;
+	}
+
+	.feed-tts-progress {
+		flex: 1;
+		width: auto;
 	}
 
 	.feed-reader-title {

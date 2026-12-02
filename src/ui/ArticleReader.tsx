@@ -5,7 +5,9 @@ import { openFileRight } from '../main';
 import { estimateReadingTimeMinutes, formatReadingTime } from '../services/htmlUtils';
 import { saveArticleToVault } from '../services/noteExporter';
 import { renderHtmlToReact } from '../services/renderHtmlToReact';
+import { isSpeechSynthesisSupported } from '../services/tts';
 import { ArticleUserState, FeedArticle, FeedSubscription } from '../types';
+import { TtsPlayer } from './TtsPlayer';
 import { formatRelativeTime } from './useFeedStore';
 
 interface ArticleReaderProps {
@@ -60,6 +62,8 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 	const [fontSize, setFontSize] = React.useState<number>(16);
 	const [savingNote, setSavingNote] = React.useState(false);
 	const [copiedLink, setCopiedLink] = React.useState(false);
+	const [showTtsPlayer, setShowTtsPlayer] = React.useState(false);
+	const [isTtsPlaying, setIsTtsPlaying] = React.useState(false);
 	const [sheetWidth, setSheetWidth] = React.useState<number>(loadStoredWidth);
 	const [isFullWidth, setIsFullWidth] = React.useState<boolean>(loadStoredFullWidth);
 	const [isResizing, setIsResizing] = React.useState(false);
@@ -186,6 +190,8 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 			new Notice('Failed to copy link.');
 		}
 	};
+
+	const ttsSupported = isSpeechSynthesisSupported();
 
 	const handleSaveOrOpenNote = async () => {
 		setSavingNote(true);
@@ -329,6 +335,32 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 							{savingNote ? 'Saving…' : isSaved ? 'Open Note' : 'Save Note'}
 						</button>
 
+						{ttsSupported && (
+							<button
+								type="button"
+								className={`feed-icon-button ${showTtsPlayer || isTtsPlaying ? 'is-speaking' : ''}`}
+								onClick={() => setShowTtsPlayer((v) => !v)}
+								title={showTtsPlayer ? 'Close text-to-speech player' : 'Listen to article'}
+								aria-label={showTtsPlayer ? 'Close text-to-speech player' : 'Listen to article'}
+							>
+								<svg
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									strokeWidth="2"
+									strokeLinecap="round"
+									strokeLinejoin="round"
+									width="15"
+									height="15"
+									aria-hidden="true"
+								>
+									<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+									<path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+									<path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+								</svg>
+							</button>
+						)}
+
 						{article.link && (
 							<button
 								type="button"
@@ -389,6 +421,21 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 						)}
 					</div>
 				</div>
+
+				{showTtsPlayer && (
+					<TtsPlayer
+						articleId={article.id}
+						title={article.title}
+						contentHtml={article.contentHtml}
+						summary={article.summary}
+						autoStart={true}
+						onPlayingChange={setIsTtsPlaying}
+						onClose={() => {
+							setShowTtsPlayer(false);
+							setIsTtsPlaying(false);
+						}}
+					/>
+				)}
 
 				<div className="feed-reader-scroll" ref={bodyRef}>
 					<article className="feed-reader-article" style={{ fontSize: `${fontSize}px` }}>
