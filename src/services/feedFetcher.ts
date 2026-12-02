@@ -19,7 +19,7 @@ async function fetchUrlText(url: string): Promise<{ text: string; contentType: s
 		method: 'GET',
 		headers: {
 			Accept: 'application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html;q=0.8, */*;q=0.5',
-			'User-Agent': 'Obsidian-Feed-Plugin/0.1.4',
+			'User-Agent': 'Obsidian-Feed-Plugin/0.1.5',
 		},
 		throw: false,
 	});

@@ -8,6 +8,33 @@ export interface VoiceOption {
 	default: boolean;
 }
 
+export interface ReadableBlock {
+	blockIndex: number;
+	text: string;
+}
+
+export interface SpeechChunk {
+	chunkIndex: number;
+	blockIndex: number;
+	text: string;
+	startInBlock: number;
+	endInBlock: number;
+}
+
+export interface TtsHighlightState {
+	blockIndex: number;
+	chunkStartInBlock: number;
+	chunkEndInBlock: number;
+	wordStartInBlock: number;
+	wordEndInBlock: number;
+}
+
+export interface WordSpan {
+	start: number;
+	end: number;
+	text: string;
+}
+
 const MAX_CHUNK_CHARS = 220;
 
 const NATURAL_VOICE_KEYWORDS = [
@@ -28,57 +55,115 @@ const NATURAL_VOICE_KEYWORDS = [
 	'daniel',
 ];
 
-function splitIntoSentences(text: string): string[] {
-	const cleaned = text.replace(/\s+/g, ' ').trim();
-	if (!cleaned) return [];
+/**
+ * Splits a single block's text into sentence-bounded chunks (<=220 chars) while preserving
+ * exact [start, end) character offsets inside the original block string.
+ * Uses no regex lookbehinds (iOS < 16.4 compatible).
+ */
+export function splitBlockTextIntoChunks(
+	blockText: string
+): Array<{ text: string; start: number; end: number }> {
+	if (!blockText || !blockText.trim()) return [];
 
-	// Split at sentence-ending punctuation followed by whitespace (no regex lookbehind for iOS <16.4 compatibility)
-	const rawSentences: string[] = [];
+	const rawSpans: Array<{ start: number; end: number }> = [];
 	const sentenceEndRegex = /[.!?…]+\s+/g;
 	let lastIndex = 0;
 	let match: RegExpExecArray | null;
-	while ((match = sentenceEndRegex.exec(cleaned)) !== null) {
+
+	while ((match = sentenceEndRegex.exec(blockText)) !== null) {
 		const end = match.index + match[0].length;
-		rawSentences.push(cleaned.slice(lastIndex, end).trim());
+		rawSpans.push({ start: lastIndex, end });
 		lastIndex = end;
 	}
-	if (lastIndex < cleaned.length) {
-		rawSentences.push(cleaned.slice(lastIndex).trim());
+	if (lastIndex < blockText.length) {
+		rawSpans.push({ start: lastIndex, end: blockText.length });
 	}
-	const chunks: string[] = [];
 
-	for (const sentence of rawSentences) {
-		const trimmed = sentence.trim();
-		if (!trimmed) continue;
+	const result: Array<{ text: string; start: number; end: number }> = [];
 
-		if (trimmed.length <= MAX_CHUNK_CHARS) {
-			chunks.push(trimmed);
+	const pushTrimmedSpan = (rawStart: number, rawEnd: number) => {
+		let s = rawStart;
+		let e = rawEnd;
+		while (s < e && /\s/.test(blockText[s])) s++;
+		while (e > s && /\s/.test(blockText[e - 1])) e--;
+		if (s < e) {
+			result.push({
+				text: blockText.slice(s, e),
+				start: s,
+				end: e,
+			});
+		}
+	};
+
+	for (const span of rawSpans) {
+		let s = span.start;
+		let e = span.end;
+		while (s < e && /\s/.test(blockText[s])) s++;
+		while (e > s && /\s/.test(blockText[e - 1])) e--;
+		if (s >= e) continue;
+
+		if (e - s <= MAX_CHUNK_CHARS) {
+			pushTrimmedSpan(s, e);
 			continue;
 		}
 
-		// Break very long sentences on clauses or word boundaries to avoid browser cutoff bugs
-		let remaining = trimmed;
-		while (remaining.length > MAX_CHUNK_CHARS) {
-			const windowStr = remaining.slice(0, MAX_CHUNK_CHARS);
-			let splitAt = Math.max(
+		// Split very long sentences at clause or word boundaries while maintaining exact offsets
+		let cursor = s;
+		while (e - cursor > MAX_CHUNK_CHARS) {
+			const windowStr = blockText.slice(cursor, cursor + MAX_CHUNK_CHARS);
+			let splitOffset = Math.max(
 				windowStr.lastIndexOf('; '),
 				windowStr.lastIndexOf(': '),
 				windowStr.lastIndexOf(', ')
 			);
-			if (splitAt < MAX_CHUNK_CHARS * 0.45) {
-				splitAt = windowStr.lastIndexOf(' ');
+			if (splitOffset < MAX_CHUNK_CHARS * 0.45) {
+				splitOffset = windowStr.lastIndexOf(' ');
 			}
-			if (splitAt < MAX_CHUNK_CHARS * 0.3) {
-				splitAt = MAX_CHUNK_CHARS;
+			if (splitOffset < MAX_CHUNK_CHARS * 0.3) {
+				splitOffset = MAX_CHUNK_CHARS;
 			} else {
-				splitAt += 1;
+				splitOffset += 1;
 			}
-			const part = remaining.slice(0, splitAt).trim();
-			if (part) chunks.push(part);
-			remaining = remaining.slice(splitAt).trim();
+			const nextCursor = cursor + splitOffset;
+			pushTrimmedSpan(cursor, nextCursor);
+			cursor = nextCursor;
+			while (cursor < e && /\s/.test(blockText[cursor])) cursor++;
 		}
-		if (remaining) {
-			chunks.push(remaining);
+		if (cursor < e) {
+			pushTrimmedSpan(cursor, e);
+		}
+	}
+
+	return result;
+}
+
+/**
+ * Builds indexed SpeechChunks from ordered ReadableBlocks so every utterance maps 1:1
+ * back to its exact rendered DOM block and character range for Speechify-style highlighting.
+ */
+export function buildSpeechChunksFromBlocks(blocks: ReadableBlock[]): SpeechChunk[] {
+	const chunks: SpeechChunk[] = [];
+	const firstBlockText = blocks[0]?.text.trim().toLowerCase() || '';
+
+	for (let i = 0; i < blocks.length; i++) {
+		const block = blocks[i];
+		const trimmed = block.text.trim();
+		if (!trimmed) continue;
+
+		// Skip duplicate heading if block 1 repeats the article title verbatim
+		if (i === 1 && firstBlockText && trimmed.toLowerCase() === firstBlockText) {
+			continue;
+		}
+
+		const spans = splitBlockTextIntoChunks(block.text);
+		for (const span of spans) {
+			chunks.push({
+				chunkIndex: chunks.length,
+				blockIndex: block.blockIndex,
+				text: span.text,
+				startInBlock: span.start,
+				endInBlock: span.end,
+			});
 		}
 	}
 
@@ -86,52 +171,127 @@ function splitIntoSentences(text: string): string[] {
 }
 
 /**
- * Extracts natural spoken chunks (title + paragraphs split into <=220 char utterances)
- * from an article so speech synthesis sounds smooth and never hits Chromium's utterance length cutoff.
+ * Extracts all word spans inside a chunk string (used for word-boundary resolution
+ * and smooth word highlighting fallback when a voice does not emit onboundary events).
+ */
+export function extractWordSpans(text: string): WordSpan[] {
+	const spans: WordSpan[] = [];
+	const wordRegex = /\S+/g;
+	let match: RegExpExecArray | null;
+	while ((match = wordRegex.exec(text)) !== null) {
+		spans.push({
+			start: match.index,
+			end: match.index + match[0].length,
+			text: match[0],
+		});
+	}
+	return spans;
+}
+
+/**
+ * Given an utterance text and a charIndex/charLength from SpeechSynthesisEvent,
+ * resolves the exact [start, end) word boundaries within that utterance string.
+ */
+export function resolveWordBounds(
+	text: string,
+	charIndex: number,
+	charLength?: number
+): { start: number; end: number } | null {
+	if (!text || charIndex < 0 || charIndex >= text.length) return null;
+
+	// Advance past leading whitespace if charIndex landed on a space
+	let start = charIndex;
+	while (start < text.length && /\s/.test(text[start])) {
+		start++;
+	}
+	if (start >= text.length) return null;
+
+	if (typeof charLength === 'number' && charLength > 0) {
+		const end = Math.min(text.length, charIndex + charLength);
+		if (end > start) {
+			return { start, end };
+		}
+	}
+
+	let end = start;
+	while (end < text.length && !/\s/.test(text[end])) {
+		end++;
+	}
+	return end > start ? { start, end } : null;
+}
+
+/**
+ * Finds the best chunk index when the user clicks a block (and optionally a character offset inside it).
+ */
+export function findChunkIndexForBlock(
+	chunks: SpeechChunk[],
+	blockIndex: number,
+	offsetInBlock?: number
+): number {
+	const blockChunks = chunks.filter((c) => c.blockIndex === blockIndex);
+	if (blockChunks.length === 0) return -1;
+
+	if (typeof offsetInBlock === 'number' && offsetInBlock >= 0) {
+		const exact = blockChunks.find(
+			(c) => offsetInBlock >= c.startInBlock && offsetInBlock <= c.endInBlock
+		);
+		if (exact) return exact.chunkIndex;
+
+		// Pick closest chunk starting at or before the clicked offset
+		let closest = blockChunks[0];
+		for (const c of blockChunks) {
+			if (c.startInBlock <= offsetInBlock) {
+				closest = c;
+			} else {
+				break;
+			}
+		}
+		return closest.chunkIndex;
+	}
+
+	return blockChunks[0].chunkIndex;
+}
+
+/**
+ * Legacy helper: extracts plain speech chunk strings from raw HTML/summary.
  */
 export function buildSpeechChunks(
 	title: string,
 	contentHtml?: string,
 	summary?: string
 ): string[] {
-	const chunks: string[] = [];
+	const blocks: ReadableBlock[] = [];
+	let blockIndex = 0;
+
 	const cleanTitle = decodeXmlEntities(title || '').replace(/\s+/g, ' ').trim();
 	if (cleanTitle) {
-		chunks.push(cleanTitle);
+		blocks.push({ blockIndex: blockIndex++, text: cleanTitle });
 	}
 
 	const rawBody = (contentHtml && contentHtml.trim()) || (summary && summary.trim()) || '';
-	if (!rawBody) {
-		return chunks;
-	}
+	if (rawBody) {
+		const withoutNoise = rawBody
+			.replace(/<script[\s\S]*?<\/script>/gi, ' ')
+			.replace(/<style[\s\S]*?<\/style>/gi, ' ')
+			.replace(/<pre[\s\S]*?<\/pre>/gi, ' ');
 
-	// Remove script/style/figure captions or raw code blocks that sound noisy when read aloud
-	const withoutNoise = rawBody
-		.replace(/<script[\s\S]*?<\/script>/gi, ' ')
-		.replace(/<style[\s\S]*?<\/style>/gi, ' ')
-		.replace(/<pre[\s\S]*?<\/pre>/gi, ' ');
+		const withBreaks = withoutNoise
+			.replace(/<br\s*\/?>/gi, '\n')
+			.replace(/<\/(p|div|li|h[1-6]|blockquote|tr|section|article|figcaption)>/gi, '\n\n')
+			.replace(/<[^>]+>/g, ' ');
 
-	// Turn block boundaries into double newlines so paragraphs pause naturally
-	const withBreaks = withoutNoise
-		.replace(/<br\s*\/?>/gi, '\n')
-		.replace(/<\/(p|div|li|h[1-6]|blockquote|tr|section|article|figcaption)>/gi, '\n\n')
-		.replace(/<[^>]+>/g, ' ');
+		const decoded = decodeXmlEntities(withBreaks);
+		const paragraphs = decoded
+			.split(/\n{2,}/)
+			.map((p) => p.replace(/\s+/g, ' ').trim())
+			.filter(Boolean);
 
-	const decoded = decodeXmlEntities(withBreaks);
-	const paragraphs = decoded
-		.split(/\n{2,}/)
-		.map((p) => p.replace(/\s+/g, ' ').trim())
-		.filter(Boolean);
-
-	for (const paragraph of paragraphs) {
-		// Avoid repeating the title if the body starts with an identical headline
-		if (chunks.length === 1 && paragraph.toLowerCase() === cleanTitle.toLowerCase()) {
-			continue;
+		for (const paragraph of paragraphs) {
+			blocks.push({ blockIndex: blockIndex++, text: paragraph });
 		}
-		chunks.push(...splitIntoSentences(paragraph));
 	}
 
-	return chunks;
+	return buildSpeechChunksFromBlocks(blocks).map((c) => c.text);
 }
 
 /**

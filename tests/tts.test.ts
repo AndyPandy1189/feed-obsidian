@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSpeechChunks, formatVoiceLabel, rankVoices, VoiceOption } from '../src/services/tts.ts';
+import {
+	buildSpeechChunks,
+	buildSpeechChunksFromBlocks,
+	findChunkIndexForBlock,
+	formatVoiceLabel,
+	rankVoices,
+	resolveWordBounds,
+	splitBlockTextIntoChunks,
+	VoiceOption,
+} from '../src/services/tts.ts';
 
 test('buildSpeechChunks splits HTML paragraphs and long sentences into clean <=220 char chunks', () => {
 	const longSentence =
@@ -44,4 +53,32 @@ test('rankVoices prioritizes natural/neural voices in the user locale', () => {
 	assert.equal(ranked[2].voiceURI, 'en-basic');
 	assert.equal(ranked[3].voiceURI, 'fr-1');
 	assert.equal(formatVoiceLabel(ranked[0]), 'Microsoft Aria Online (Natural) (en-US)');
+});
+
+test('splitBlockTextIntoChunks preserves exact offsets inside block text and maps clicks to sentences', () => {
+	const blockText = 'First sentence here. Second sentence follows! And a third one.';
+	const spans = splitBlockTextIntoChunks(blockText);
+	assert.equal(spans.length, 3);
+	for (const span of spans) {
+		assert.equal(blockText.slice(span.start, span.end), span.text);
+	}
+
+	const chunks = buildSpeechChunksFromBlocks([
+		{ blockIndex: 0, text: 'Headline' },
+		{ blockIndex: 1, text: blockText },
+	]);
+	// Clicking inside "Second" (offset 23) jumps directly to chunk 2 ("Second sentence follows!")
+	const clickedChunk = findChunkIndexForBlock(chunks, 1, 23);
+	assert.equal(chunks[clickedChunk]?.text, 'Second sentence follows!');
+
+	// Clicking without offset jumps to first sentence of the block
+	assert.equal(chunks[findChunkIndexForBlock(chunks, 1)]?.text, 'First sentence here.');
+});
+
+test('resolveWordBounds resolves exact word boundaries with or without charLength', () => {
+	const sentence = 'Hello beautiful world!';
+	assert.deepEqual(resolveWordBounds(sentence, 6, 9), { start: 6, end: 15 });
+	assert.deepEqual(resolveWordBounds(sentence, 6), { start: 6, end: 15 });
+	assert.deepEqual(resolveWordBounds(sentence, 16), { start: 16, end: 22 });
+	assert.equal(sentence.slice(6, 15), 'beautiful');
 });

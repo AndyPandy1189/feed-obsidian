@@ -4,10 +4,20 @@ import type FeedPlugin from '../main';
 import { openFileRight } from '../main';
 import { estimateReadingTimeMinutes, formatReadingTime } from '../services/htmlUtils';
 import { saveArticleToVault } from '../services/noteExporter';
-import { renderHtmlToReact } from '../services/renderHtmlToReact';
-import { isSpeechSynthesisSupported } from '../services/tts';
+import {
+	getClickedOffsetInBlock,
+	parseArticleForReading,
+	renderHighlightedText,
+	renderParsedArticleToReact,
+} from '../services/renderHtmlToReact';
+import {
+	buildSpeechChunksFromBlocks,
+	findChunkIndexForBlock,
+	isSpeechSynthesisSupported,
+	TtsHighlightState,
+} from '../services/tts';
 import { ArticleUserState, FeedArticle, FeedSubscription } from '../types';
-import { TtsPlayer } from './TtsPlayer';
+import { TtsJumpRequest, TtsPlayer } from './TtsPlayer';
 import { formatRelativeTime } from './useFeedStore';
 
 interface ArticleReaderProps {
@@ -64,6 +74,9 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 	const [copiedLink, setCopiedLink] = React.useState(false);
 	const [showTtsPlayer, setShowTtsPlayer] = React.useState(false);
 	const [isTtsPlaying, setIsTtsPlaying] = React.useState(false);
+	const [ttsHighlight, setTtsHighlight] = React.useState<TtsHighlightState | null>(null);
+	const [ttsJumpRequest, setTtsJumpRequest] = React.useState<TtsJumpRequest | null>(null);
+	const jumpSeqRef = React.useRef<number>(0);
 	const [sheetWidth, setSheetWidth] = React.useState<number>(loadStoredWidth);
 	const [isFullWidth, setIsFullWidth] = React.useState<boolean>(loadStoredFullWidth);
 	const [isResizing, setIsResizing] = React.useState(false);
@@ -216,10 +229,54 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 		}
 	};
 
-	const renderedContent = React.useMemo(
-		() => (article.contentHtml ? renderHtmlToReact(article.contentHtml, article.link) : null),
-		[article.contentHtml, article.link]
+	const parsedArticle = React.useMemo(
+		() => parseArticleForReading(article.title, article.contentHtml, article.summary),
+		[article.title, article.contentHtml, article.summary]
 	);
+
+	const speechChunks = React.useMemo(
+		() => buildSpeechChunksFromBlocks(parsedArticle.blocks),
+		[parsedArticle.blocks]
+	);
+
+	const handleSelectTtsBlock = React.useCallback(
+		(blockIndex: number, offsetInBlock?: number) => {
+			const targetIdx = findChunkIndexForBlock(speechChunks, blockIndex, offsetInBlock);
+			if (targetIdx < 0) return;
+			jumpSeqRef.current += 1;
+			setShowTtsPlayer(true);
+			setTtsJumpRequest({ chunkIndex: targetIdx, seq: jumpSeqRef.current });
+		},
+		[speechChunks]
+	);
+
+	const renderedContent = React.useMemo(
+		() =>
+			renderParsedArticleToReact(parsedArticle, {
+				baseUrl: article.link,
+				ttsSelectable: showTtsPlayer,
+				highlight: showTtsPlayer ? ttsHighlight : null,
+				onSelectBlock: handleSelectTtsBlock,
+			}),
+		[parsedArticle, article.link, showTtsPlayer, ttsHighlight, handleSelectTtsBlock]
+	);
+
+	// Keep the currently spoken block smoothly scrolled into view
+	const lastScrolledBlockRef = React.useRef<number>(-1);
+	React.useEffect(() => {
+		if (!showTtsPlayer || !isTtsPlaying || !ttsHighlight) {
+			lastScrolledBlockRef.current = -1;
+			return;
+		}
+		if (ttsHighlight.blockIndex === lastScrolledBlockRef.current) return;
+		lastScrolledBlockRef.current = ttsHighlight.blockIndex;
+		const container = bodyRef.current;
+		if (!container) return;
+		const el = container.querySelector(`[data-tts-block="${ttsHighlight.blockIndex}"]`);
+		if (el instanceof HTMLElement) {
+			el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+		}
+	}, [showTtsPlayer, isTtsPlaying, ttsHighlight]);
 
 	const readingTimeLabel = React.useMemo(
 		() => formatReadingTime(estimateReadingTimeMinutes(article.contentHtml, article.summary)),
@@ -339,9 +396,17 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 							<button
 								type="button"
 								className={`feed-icon-button ${showTtsPlayer || isTtsPlaying ? 'is-speaking' : ''}`}
-								onClick={() => setShowTtsPlayer((v) => !v)}
-								title={showTtsPlayer ? 'Close text-to-speech player' : 'Listen to article'}
-								aria-label={showTtsPlayer ? 'Close text-to-speech player' : 'Listen to article'}
+								onClick={() => {
+									setShowTtsPlayer((v) => {
+										if (v) {
+											setTtsHighlight(null);
+											setIsTtsPlaying(false);
+										}
+										return !v;
+									});
+								}}
+								title={showTtsPlayer ? 'Close audio reader' : 'Listen to article'}
+								aria-label={showTtsPlayer ? 'Close audio reader' : 'Listen to article'}
 							>
 								<svg
 									viewBox="0 0 24 24"
@@ -354,9 +419,12 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 									height="15"
 									aria-hidden="true"
 								>
-									<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-									<path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-									<path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+									<path d="M2 10v3" />
+									<path d="M6 6v11" />
+									<path d="M10 3v18" />
+									<path d="M14 8v7" />
+									<path d="M18 5v13" />
+									<path d="M22 10v3" />
 								</svg>
 							</button>
 						)}
@@ -425,14 +493,15 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 				{showTtsPlayer && (
 					<TtsPlayer
 						articleId={article.id}
-						title={article.title}
-						contentHtml={article.contentHtml}
-						summary={article.summary}
+						chunks={speechChunks}
+						jumpRequest={ttsJumpRequest}
 						autoStart={true}
 						onPlayingChange={setIsTtsPlaying}
+						onHighlightChange={setTtsHighlight}
 						onClose={() => {
 							setShowTtsPlayer(false);
 							setIsTtsPlaying(false);
+							setTtsHighlight(null);
 						}}
 					/>
 				)}
@@ -459,11 +528,30 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 							)}
 						</div>
 
-						<h1 className="feed-reader-title">
-							{article.link ? (
+						<h1
+							data-tts-block={0}
+							className={`feed-reader-title ${showTtsPlayer ? 'feed-tts-selectable-block' : ''} ${
+								showTtsPlayer && ttsHighlight?.blockIndex === 0 ? 'feed-tts-active-block' : ''
+							}`}
+							onClick={(e) => {
+								if (!showTtsPlayer) return;
+								const selection = window.getSelection()?.toString();
+								if (selection && selection.length > 0) return;
+								e.preventDefault();
+								const offset = getClickedOffsetInBlock(e.currentTarget, e.clientX, e.clientY);
+								handleSelectTtsBlock(0, offset);
+							}}
+						>
+							{article.link && !showTtsPlayer ? (
 								<a href={article.link} target="_blank" rel="noopener noreferrer">
 									{article.title}
 								</a>
+							) : showTtsPlayer && ttsHighlight?.blockIndex === 0 ? (
+								renderHighlightedText(
+									article.title,
+									ttsHighlight.wordStartInBlock,
+									ttsHighlight.wordEndInBlock
+								)
 							) : (
 								article.title
 							)}

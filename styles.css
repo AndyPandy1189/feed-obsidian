@@ -1420,6 +1420,43 @@
 	color: var(--text-muted);
 }
 
+/* Speechify-style block & active-word highlighting inside reader */
+
+.feed-tts-selectable-block {
+	cursor: pointer;
+	border-radius: 8px;
+	transition: background-color 0.16s ease, box-shadow 0.16s ease;
+	padding: 3px 8px;
+	margin-left: -8px;
+	margin-right: -8px;
+}
+
+.feed-tts-selectable-block:hover {
+	background-color: rgba(128, 128, 128, 0.1);
+}
+
+.feed-tts-active-block {
+	background-color: rgba(124, 58, 237, 0.12);
+	background-color: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+	box-shadow: -3px 0 0 var(--interactive-accent);
+	border-radius: 6px;
+}
+
+.feed-tts-active-block:hover {
+	background-color: rgba(124, 58, 237, 0.16);
+	background-color: color-mix(in srgb, var(--interactive-accent) 20%, transparent);
+}
+
+mark.feed-tts-active-word {
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	border-radius: 4px;
+	padding: 1px 4px;
+	margin: 0 -2px;
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
+}
+
 .feed-reader-article {
 	max-width: 100%;
 	margin: 0 auto;

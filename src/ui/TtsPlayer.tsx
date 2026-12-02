@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { Notice } from 'obsidian';
 import {
-	buildSpeechChunks,
+	extractWordSpans,
 	formatVoiceLabel,
 	isSpeechSynthesisSupported,
 	rankVoices,
+	resolveWordBounds,
+	SpeechChunk,
+	TtsHighlightState,
 } from '../services/tts';
 
 const STORAGE_KEY_VOICE = 'feed-tts-voice-uri';
@@ -32,31 +35,31 @@ function loadStoredRate(): number {
 	return 1;
 }
 
+export interface TtsJumpRequest {
+	chunkIndex: number;
+	seq: number;
+}
+
 interface TtsPlayerProps {
 	articleId: string;
-	title: string;
-	contentHtml?: string;
-	summary?: string;
+	chunks: SpeechChunk[];
+	jumpRequest?: TtsJumpRequest | null;
 	autoStart?: boolean;
 	onPlayingChange?: (playing: boolean) => void;
+	onHighlightChange?: (highlight: TtsHighlightState | null) => void;
 	onClose: () => void;
 }
 
 export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 	articleId,
-	title,
-	contentHtml,
-	summary,
+	chunks,
+	jumpRequest = null,
 	autoStart = true,
 	onPlayingChange,
+	onHighlightChange,
 	onClose,
 }) => {
 	const supported = isSpeechSynthesisSupported();
-
-	const chunks = React.useMemo(
-		() => buildSpeechChunks(title, contentHtml, summary),
-		[title, contentHtml, summary]
-	);
 
 	const [voices, setVoices] = React.useState<SpeechSynthesisVoice[]>([]);
 	const [selectedVoiceUri, setSelectedVoiceUri] = React.useState<string>(loadStoredVoiceUri);
@@ -64,12 +67,13 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 	const [chunkIndex, setChunkIndex] = React.useState<number>(0);
 	const [isPlaying, setIsPlaying] = React.useState<boolean>(false);
 
-	// Monotonic session token prevents stale onend/onerror callbacks after cancel/skip/voice switch
+	// Monotonic session token prevents stale onend/onboundary callbacks after cancel/skip/voice switch
 	const sessionRef = React.useRef<number>(0);
+	const fallbackTimersRef = React.useRef<number[]>([]);
 	const voicesRef = React.useRef<SpeechSynthesisVoice[]>(voices);
 	const voiceUriRef = React.useRef<string>(selectedVoiceUri);
 	const rateRef = React.useRef<number>(rate);
-	const chunksRef = React.useRef<string[]>(chunks);
+	const chunksRef = React.useRef<SpeechChunk[]>(chunks);
 	const chunkIndexRef = React.useRef<number>(chunkIndex);
 	const isPlayingRef = React.useRef<boolean>(isPlaying);
 
@@ -79,6 +83,13 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 	chunksRef.current = chunks;
 	chunkIndexRef.current = chunkIndex;
 	isPlayingRef.current = isPlaying;
+
+	const clearFallbackTimers = React.useCallback(() => {
+		for (const id of fallbackTimersRef.current) {
+			window.clearTimeout(id);
+		}
+		fallbackTimersRef.current = [];
+	}, []);
 
 	React.useEffect(() => {
 		onPlayingChange?.(isPlaying);
@@ -116,6 +127,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 
 	const cancelSpeech = React.useCallback(() => {
 		sessionRef.current += 1;
+		clearFallbackTimers();
 		if (supported) {
 			try {
 				window.speechSynthesis.cancel();
@@ -123,7 +135,20 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 				// Ignore cancellation errors on some WebViews
 			}
 		}
-	}, [supported]);
+	}, [supported, clearFallbackTimers]);
+
+	const emitChunkHighlight = React.useCallback(
+		(chunk: SpeechChunk, relWordStart: number, relWordEnd: number) => {
+			onHighlightChange?.({
+				blockIndex: chunk.blockIndex,
+				chunkStartInBlock: chunk.startInBlock,
+				chunkEndInBlock: chunk.endInBlock,
+				wordStartInBlock: relWordStart >= 0 ? chunk.startInBlock + relWordStart : -1,
+				wordEndInBlock: relWordEnd > relWordStart ? chunk.startInBlock + relWordEnd : -1,
+			});
+		},
+		[onHighlightChange]
+	);
 
 	const speakFrom = React.useCallback(
 		(startIndex: number, overrideVoiceUri?: string, overrideRate?: number) => {
@@ -135,6 +160,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 			if (list.length === 0) {
 				new Notice('No readable text found in this article.');
 				setIsPlaying(false);
+				onHighlightChange?.(null);
 				return;
 			}
 
@@ -149,34 +175,89 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 
 			const speakNext = (idx: number) => {
 				if (sessionRef.current !== mySession) return;
+				clearFallbackTimers();
+
 				const currentList = chunksRef.current;
 				if (idx >= currentList.length) {
 					setIsPlaying(false);
 					isPlayingRef.current = false;
 					setChunkIndex(0);
 					chunkIndexRef.current = 0;
+					onHighlightChange?.(null);
 					return;
 				}
 
+				const chunk = currentList[idx];
 				setChunkIndex(idx);
 				chunkIndexRef.current = idx;
 
-				const utterance = new SpeechSynthesisUtterance(currentList[idx]);
+				const wordSpans = extractWordSpans(chunk.text);
+				const firstWord = wordSpans[0];
+				emitChunkHighlight(chunk, firstWord ? firstWord.start : -1, firstWord ? firstWord.end : -1);
+
+				const activeRate = overrideRate ?? rateRef.current;
+				const utterance = new SpeechSynthesisUtterance(chunk.text);
 				const targetUri = overrideVoiceUri ?? voiceUriRef.current;
 				const matchedVoice = voicesRef.current.find((v) => v.voiceURI === targetUri);
 				if (matchedVoice) {
 					utterance.voice = matchedVoice;
 					utterance.lang = matchedVoice.lang;
 				}
-				utterance.rate = overrideRate ?? rateRef.current;
+				utterance.rate = activeRate;
+
+				let sawNativeBoundary = false;
+
+				// Start a gentle word-timing fallback ONLY if this voice omits native onboundary events
+				utterance.onstart = () => {
+					if (sessionRef.current !== mySession) return;
+					if (wordSpans.length <= 1) return;
+
+					const probeTimer = window.setTimeout(() => {
+						if (sessionRef.current !== mySession || sawNativeBoundary) return;
+
+						// Estimate ~165 WPM scaled by playback rate, weighted by word length
+						const msPerChar = 60_000 / (165 * 5.2 * Math.max(0.5, activeRate));
+						let elapsed = 0;
+						for (let w = 1; w < wordSpans.length; w++) {
+							const prevLen = Math.max(2, wordSpans[w - 1].text.length + 1);
+							elapsed += prevLen * msPerChar;
+							const span = wordSpans[w];
+							const tId = window.setTimeout(() => {
+								if (sessionRef.current !== mySession || sawNativeBoundary) return;
+								emitChunkHighlight(chunk, span.start, span.end);
+							}, Math.max(40, Math.round(elapsed - 240)));
+							fallbackTimersRef.current.push(tId);
+						}
+					}, 320);
+					fallbackTimersRef.current.push(probeTimer);
+				};
+
+				utterance.onboundary = (event) => {
+					if (sessionRef.current !== mySession) return;
+					if (event.name && event.name !== 'word') return;
+					const bounds = resolveWordBounds(
+						chunk.text,
+						event.charIndex,
+						(event as SpeechSynthesisEvent & { charLength?: number }).charLength
+					);
+					if (bounds) {
+						if (!sawNativeBoundary) {
+							sawNativeBoundary = true;
+							clearFallbackTimers();
+						}
+						emitChunkHighlight(chunk, bounds.start, bounds.end);
+					}
+				};
 
 				utterance.onend = () => {
 					if (sessionRef.current !== mySession) return;
+					clearFallbackTimers();
 					speakNext(idx + 1);
 				};
 
 				utterance.onerror = (event) => {
 					if (sessionRef.current !== mySession) return;
+					clearFallbackTimers();
 					const errCode = (event as SpeechSynthesisErrorEvent).error;
 					if (errCode === 'canceled' || errCode === 'interrupted') {
 						return;
@@ -191,7 +272,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 
 			speakNext(clampedIndex);
 		},
-		[supported, cancelSpeech]
+		[supported, cancelSpeech, clearFallbackTimers, emitChunkHighlight, onHighlightChange]
 	);
 
 	// Stop and reset when article changes; auto-start on initial mount if requested
@@ -205,24 +286,33 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 		chunkIndexRef.current = 0;
 		setIsPlaying(false);
 		isPlayingRef.current = false;
+		onHighlightChange?.(null);
 
 		if (isInitialMount && autoStart && supported && chunks.length > 0) {
-			// Wait a short tick so initial voices load if available synchronously
 			const timer = window.setTimeout(() => {
 				speakFrom(0);
 			}, 60);
 			return () => window.clearTimeout(timer);
 		}
 		return undefined;
-	}, [articleId, autoStart, supported, chunks.length, cancelSpeech, speakFrom]);
+	}, [articleId, autoStart, supported, chunks.length, cancelSpeech, speakFrom, onHighlightChange]);
 
-	// Always stop speech cleanly when closing player or unmounting reader
+	// Handle click-any-line jump requests from the reader body
+	const lastJumpSeqRef = React.useRef<number>(0);
+	React.useEffect(() => {
+		if (!jumpRequest || jumpRequest.seq === lastJumpSeqRef.current) return;
+		lastJumpSeqRef.current = jumpRequest.seq;
+		speakFrom(jumpRequest.chunkIndex);
+	}, [jumpRequest, speakFrom]);
+
+	// Always stop speech & clear highlights when closing player or unmounting reader
 	React.useEffect(() => {
 		return () => {
 			cancelSpeech();
 			onPlayingChange?.(false);
+			onHighlightChange?.(null);
 		};
-	}, [cancelSpeech, onPlayingChange]);
+	}, [cancelSpeech, onPlayingChange, onHighlightChange]);
 
 	const handleTogglePlayPause = () => {
 		if (isPlaying) {
@@ -239,6 +329,8 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 			speakFrom(nextIdx);
 		} else {
 			setChunkIndex(nextIdx);
+			const target = chunks[nextIdx];
+			if (target) emitChunkHighlight(target, -1, -1);
 		}
 	};
 
@@ -248,6 +340,8 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 			speakFrom(nextIdx);
 		} else {
 			setChunkIndex(nextIdx);
+			const target = chunks[nextIdx];
+			if (target) emitChunkHighlight(target, -1, -1);
 		}
 	};
 
@@ -280,6 +374,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 	const handleClose = () => {
 		cancelSpeech();
 		setIsPlaying(false);
+		onHighlightChange?.(null);
 		onClose();
 	};
 
@@ -304,7 +399,7 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 		);
 	}
 
-	const currentPreview = chunks[chunkIndex] || '';
+	const currentPreview = chunks[chunkIndex]?.text || '';
 
 	return (
 		<div className="feed-tts-bar" role="region" aria-label="Article text-to-speech player">
@@ -399,11 +494,9 @@ export const TtsPlayer: React.FC<TtsPlayerProps> = ({
 					<span className="feed-tts-counter">
 						{Math.min(chunkIndex + 1, chunks.length)} / {chunks.length}
 					</span>
-					{currentPreview && (
-						<span className="feed-tts-caption hide-on-mobile" title={currentPreview}>
-							{currentPreview}
-						</span>
-					)}
+					<span className="feed-tts-caption hide-on-mobile" title={currentPreview}>
+						{isPlaying ? currentPreview : 'Click any line in the article to start reading there'}
+					</span>
 				</div>
 			)}
 		</div>
